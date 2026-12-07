@@ -69,6 +69,40 @@ struct Settings {
   int missesBeforeOffline = 2;  // failed health checks in a row before a node is Offline
   int sessionMinutes = 480;     // how long a sign-in lasts
   int eventRetention = 5000;    // lines of history kept
+  // Telling people when a node fails (see Notifier). The bot token and the
+  // webhook address are secrets and are kept apart: Get/SetNotifySecret.
+  bool notifyEnabled = false;
+  int notifyAfterSec = 120;     // a node must stay offline this long before anyone is told
+  bool notifyOnOnline = true;   // also tell when such a node is back
+  bool notifyOnLoginFailed = true;
+  std::string telegramChatId;
+};
+
+// One line of the operator log: a change someone made, or a sign-in.
+struct AuditEntry {
+  int64_t id = 0;
+  int64_t at = 0;
+  std::string op;       // the operator's name; the name typed, for a failed sign-in
+  std::string action;   // e.g. "node_renamed", "login", "export"
+  std::string target;   // what it was done to, e.g. a node's name
+  std::string detail;
+  std::string address;  // where the request came from
+};
+
+// A sign-in that is still good. `key` is a hash of the browser's session id,
+// so reading the database does not give anyone a session.
+struct StoredSession {
+  std::string key;
+  int64_t operatorId = 0;
+  int64_t expiry = 0;
+};
+
+// "Someone is on it": an operator's mark on an alert that is true right now.
+struct AlertAck {
+  std::string key;      // "<kind>:<node id>", e.g. "offline:12"
+  std::string op;
+  int64_t at = 0;
+  std::string note;
 };
 
 // One line of the history: something that happened to a node. The node's name
@@ -227,9 +261,44 @@ class NodeStore {
   void RecordLogin(int64_t id);
   bool HasAdmin() const;  // an enabled administrator exists
 
+  // History lines with an id above `id`, oldest first. For the Notifier.
+  std::vector<Event> EventsAfter(int64_t id, size_t limit) const;
+  int64_t NewestEventId() const;
+  int64_t Now() const { return clock_(); }
+
+  // ---- operator log ----
+  void AddAudit(const AuditEntry& entry);  // `at` and `id` are set here
+  // Newest first; `search` is a substring of operator, action, target or detail.
+  std::vector<AuditEntry> AuditList(const std::string& search, size_t skip, size_t take, size_t& total) const;
+
+  // ---- sign-ins, kept so a restart signs nobody out ----
+  bool SaveSession(const StoredSession& session);
+  void RemoveSession(const std::string& key);
+  // Deletes the ones that ended at or before `now`, returns the rest.
+  std::vector<StoredSession> LiveSessions(int64_t now);
+
+  // ---- alert acknowledgements ----
+  bool AckAlert(const std::string& key, const std::string& op, const std::string& note);
+  bool UnackAlert(const std::string& key);  // false when it was not acknowledged
+  std::map<std::string, AlertAck> Acks() const;
+  // Forgets the marks of alerts that are no longer true, so the same trouble
+  // tomorrow is a new alert. `keys` are the alerts true now.
+  void ClearAcksExcept(const std::vector<std::string>& keys);
+
   // ---- settings ----
   Settings GetSettings() const;
   bool SetSettings(const Settings& settings);
+
+  // ---- notifications ----
+  // name: "telegram_token" | "webhook_url". Stored encrypted; an empty value removes it.
+  bool SetNotifySecret(const std::string& name, const std::string& plain);
+  std::string GetNotifySecret(const std::string& name) const;  // empty when none
+  // What the Notifier has to remember across a restart (a JSON text of its own).
+  std::string NotifyState() const;
+  bool SetNotifyState(const std::string& state);
+  // The last failed send; an empty text clears it.
+  void SetNotifyError(const std::string& text);
+  void GetNotifyError(std::string& text, int64_t& at) const;
 
   // Number of INSERT/UPDATE/DELETE statements issued. For tests.
   uint64_t DbWrites() const;
@@ -242,6 +311,8 @@ class NodeStore {
   bool InsertOperator(const std::string& username, const std::string& passwordHash, const std::string& role,
                       Operator& out, std::string& error);
   size_t OtherAdmins(int64_t exceptId) const;
+  std::string ReadText(const std::string& key) const;
+  bool WriteText(const std::string& key, const std::string& value);
 
   struct OperatorRow {
     Operator op;
@@ -256,6 +327,7 @@ class NodeStore {
   std::map<int64_t, Group> groups_;  // counts unused here
   std::map<int64_t, OperatorRow> operators_;
   Settings settings_;
+  std::map<std::string, AlertAck> acks_;
   uint64_t dbWrites_ = 0;
 };
 

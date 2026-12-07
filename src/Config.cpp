@@ -50,6 +50,8 @@ bool LoadConfig(const std::map<std::string, std::string>& env, const std::string
   config.dataDir = data.empty() ? (base / "node-manager-data").string() : data;
   config.webDir = web.empty() ? (base / "node-manager-web").string() : web;
   config.adminPassword = Get(env, "NM_ADMIN_PASSWORD");
+  const std::string telegram = Get(env, "NM_TELEGRAM_API");
+  if (!telegram.empty()) config.telegramBase = telegram;
 
   out = config;
   return true;

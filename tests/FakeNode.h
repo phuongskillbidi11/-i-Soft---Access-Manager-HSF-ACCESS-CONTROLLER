@@ -5,6 +5,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace nmtest {
 
@@ -25,6 +26,11 @@ class FakeNode {
   void ClearLogs();     // as when a gateway's log is emptied: numbering starts again
   std::atomic<bool> logsForbidden{false};  // answer the log route with 403
   std::atomic<int> logRequests{0};         // requests the log route answered
+
+  // It also stands in for Telegram (POST /bot<token>/sendMessage) and for a
+  // webhook (POST /hook): the bodies received, and the status to answer with.
+  std::vector<std::string> Received() const;
+  std::atomic<int> notifyStatus{200};
 
   std::string version = "1.2.5";
   std::string username = "viewer";

@@ -15,9 +15,13 @@ a node can be changed from here.
   on which each node is dragged onto a numbered position and follows its state live.
   A switch swaps the plan for charts.
 - **Alerts** — a node offline, a node that rejected its stored login, a node on a
-  different version from most.
+  different version from most. **Acknowledge** marks one as "someone is on it".
+- **Notifications** — a message to a Telegram chat and/or a webhook when a node stays
+  offline, and when it is back.
 - **Events** — what the nodes themselves logged, in columns with filters (node, result,
-  event, type, time range), search and sorting; plus the manager's own log.
+  event, type, time range), search and sorting; the manager's own log; and, for
+  administrators, the operator log (who signed in, who changed what). **Export CSV**
+  downloads what the filters show.
 - **Operators** — several accounts with a role: Viewer, Operator or Administrator.
 
 ## Build
@@ -57,6 +61,7 @@ Then open `http://<server>:8200/` and sign in as `admin`.
 | `NM_WEB` | `<exe folder>/node-manager-web` | The UI files |
 | `NM_ADMIN_PASSWORD` | *(empty)* | Creates the `admin` account, or resets its password |
 | `NM_POLL_SEC` | `10` | Seconds between health checks of every node (2–3600) |
+| `NM_TELEGRAM_API` | `https://api.telegram.org` | Only for tests and the demo tool |
 
 `NM_ADMIN_PASSWORD` is required on the very first start, because there is no default
 password. After that, leave it unset: the account is stored. Set it again only to
@@ -73,7 +78,8 @@ the `node-manager-web/` folder. The machine must be able to reach the nodes' web
 
 Everything lives in `NM_DATA`:
 
-- `nodes.db` — nodes, groups, operators, history, and node passwords in encrypted form.
+- `nodes.db` — nodes, groups, operators, history, node passwords in encrypted form, and
+  the open sign-ins (as a hash), so restarting the server signs nobody out.
 - `secret.key` — the 32-byte key those passwords are encrypted with. **If this file is
   lost, the stored node logins cannot be read and have to be entered again.** Back it
   up together with `nodes.db`.
@@ -120,6 +126,58 @@ pass; a node read for the first time gives its newest 200) and keeps the newest 
 Whatever the node writes in its log (card numbers, names) is copied as it is. A node
 that refuses the route is asked again after five minutes.
 
+## Alerts and notifications
+
+Alerts are the conditions that are true right now; one clears itself when the problem
+is gone. **Acknowledge** (operators and above) marks an alert as being handled, with an
+optional note: it stays in the list, greyed, with who and when, and no longer counts in
+the red number of the sidebar and the Dashboard. The mark goes away with the alert, so
+the same node failing tomorrow is a new alert.
+
+**Notifications** are set up by an administrator on the Settings page:
+
+1. In Telegram, talk to `@BotFather`, send `/newbot` and keep the token it gives.
+2. Add the bot to the group that should receive the messages (or write to it yourself).
+3. Find the chat id: open `https://api.telegram.org/bot<token>/getUpdates` after a
+   message was written in that chat and read `chat.id` (a group's id is negative).
+4. On Settings → Notifications enter token and chat id, switch it on, and press
+   **Send test message**. The answer says whether it was sent, and why not.
+
+A webhook address can be given as well, or instead: every message is then also sent as
+`POST` with JSON `{"kind", "text", "nodes": [{"name", "address"}], "at"}`, where kind
+is `node_offline`, `node_online`, `login_failed`, `summary` or `test`.
+
+How it behaves:
+
+- A node must stay offline for a while (120 s unless changed) before anyone is told; a
+  node that is back before that causes no message.
+- "Back online" is sent only for a node whose failure was sent.
+- More than 5 nodes at once become one message — a dead switch is one event.
+- At most 20 messages in ten minutes; what is held back is counted in one later line.
+- A message that cannot be sent is kept and tried again (30 s, then longer, up to
+  10 min); the last problem is shown on the Settings page.
+
+What leaves the server: node names and addresses in the message text, to Telegram
+and/or the webhook. The bot token and the webhook address are stored encrypted and are
+never shown again. The server needs a way out to `api.telegram.org` (HTTPS).
+
+## Export
+
+**Export CSV** on the Events page downloads every line that matches the search and the
+filters set on the page (not only the page on show), at most 20 000 lines, in the order
+chosen. The file is UTF-8 with a byte-order mark, so a spreadsheet shows Vietnamese
+names correctly; a cell that begins with `=`, `+`, `-` or `@` gets a `'` in front
+so it cannot run as a formula. Every signed-in operator may export; each export is a
+line in the operator log.
+
+## Operator log
+
+Administrators see, as the third list on the Events page, what people did: sign-ins
+(also failed ones), sign-outs, and every change — nodes, groups, operators, settings,
+Discover runs, exports, acknowledgements — with who, when and from which address.
+Passwords, the bot token and the webhook address are never written to it. It is as long
+as the history is set to be (Settings → Events kept).
+
 ## Roles
 
 **Viewer** sees everything and changes nothing but the own password. **Operator** also
@@ -141,6 +199,11 @@ DEMO_PASSWORD=<demo password> node tools/demo-nodes.js 45 http://127.0.0.1:8201
 
 `DEMO_CHAOS=0` keeps all nodes up; `DEMO_RATE` is passages per node and minute.
 
+To try notifications without a real bot, add `DEMO_NOTIFY=1` and start the manager
+with `NM_TELEGRAM_API=http://127.0.0.1:19000`: the tool then prints every message the
+manager sends, and `http://127.0.0.1:19000/down/3` (`/up/3`) switches pretend node 3
+off (on).
+
 Load check — does the manager lose events under heavy traffic? Against a fresh manager:
 
 ```
@@ -156,13 +219,12 @@ It makes events for 40 s, then prints how many were made and how many were store
 - **Nodes are keyed by `ip:port`.** A node whose address changes shows up as a new node.
 - **Plain HTTP**, both the manager's own pages and its requests to the nodes. Put the
   manager behind a VPN or a reverse proxy.
-- **Sessions are held in memory**: restarting the server signs everyone out.
 - **Read-only.** No door control, no configuration or firmware push.
 
 ## Layout
 
 ```
-src/        Config, Secret, NodeStore, HttpClient, NodeClient, Scan, Poller, Activity, Auth, App, main
+src/        Config, Secret, NodeStore, HttpClient, NodeClient, Scan, Poller, Activity, Notifier, Csv, Auth, App, main
 shared/     logging, SQLite wrapper and password hashing, shared with the gateway project
 tests/      check.h (tiny test harness), FakeNode (a stand-in gateway), one test file per module
 web/        the UI: login, Dashboard, Nodes, Alerts, Events, Groups, Operators, Settings; css/, js/, maps/

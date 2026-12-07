@@ -46,6 +46,49 @@
         </form>
       </section>
 
+      <section class="nm-card nm-admin-only">
+        <h2>Notifications</h2>
+        <form id="notifyForm">
+          <div class="form-check form-switch mb-3">
+            <input class="form-check-input" id="notifyEnabled" type="checkbox" role="switch">
+            <label class="form-check-label" for="notifyEnabled">Tell people when a node goes offline</label>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="notifyAfterSec">Only after it has been offline for (seconds)</label>
+            <input class="form-control" id="notifyAfterSec" type="number" min="0" max="3600" required>
+          </div>
+          <div class="form-check mb-2">
+            <input class="form-check-input" id="notifyOnOnline" type="checkbox">
+            <label class="form-check-label" for="notifyOnOnline">Also tell when it is back online</label>
+          </div>
+          <div class="form-check mb-3">
+            <input class="form-check-input" id="notifyOnLoginFailed" type="checkbox">
+            <label class="form-check-label" for="notifyOnLoginFailed">Also tell when a node rejects its saved login</label>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="telegramToken">Telegram bot token <span class="nm-tag ok" id="telegramTokenSet" hidden>saved</span></label>
+            <input class="form-control" id="telegramToken" type="password" maxlength="500" autocomplete="off" placeholder="Leave empty to keep the saved one">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="telegramChatId">Telegram chat id</label>
+            <input class="form-control" id="telegramChatId" type="text" maxlength="64" autocomplete="off" placeholder="-1001234567890">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="webhookUrl">Webhook address <span class="nm-tag ok" id="webhookUrlSet" hidden>saved</span></label>
+            <input class="form-control" id="webhookUrl" type="password" maxlength="500" autocomplete="off" placeholder="https://… — leave empty to keep the saved one">
+          </div>
+          <div class="d-flex flex-wrap align-items-center gap-2">
+            <button class="btn-nm primary" id="notifySubmit" type="submit">Save notifications</button>
+            <button class="btn-nm" id="notifyTest" type="button">Send test message</button>
+            <span class="nm-tag ok" id="notifySaved" hidden>Saved</span>
+            <span class="nm-tag" id="notifyTestResult" hidden></span>
+          </div>
+          <p class="nm-note mt-3">A message goes to the Telegram chat and, when set, as JSON to the webhook. Many nodes failing at once become one message. The token and the address are stored encrypted and are never shown again; to remove one, <button class="nm-link" id="notifyForget" type="button">forget both</button>.</p>
+          <p class="nm-note" id="notifyLastError" hidden></p>
+          <p class="nm-error" id="notifyError" role="alert"></p>
+        </form>
+      </section>
+
       <section class="nm-card">
         <h2>My password</h2>
         <form id="passwordForm">

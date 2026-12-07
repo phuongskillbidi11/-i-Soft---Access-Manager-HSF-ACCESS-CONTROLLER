@@ -1,4 +1,6 @@
-// The manager's own sign-in: operators with a role, sessions held in memory.
+// The manager's own sign-in: operators with a role, and their sessions. The
+// sessions are also kept in the database (as a hash of the id), so restarting
+// the server signs nobody out.
 //
 // Roles, each including the one before:
 //   viewer    sees everything, changes nothing (except the own password)
@@ -28,6 +30,7 @@ class Auth {
   // locked out. With an empty one an enabled administrator must already exist,
   // otherwise error is "NO_ADMIN": the server must not come up with nobody
   // able to manage it, nor with a default password.
+  // Also takes up the sign-ins that were still good when the server stopped.
   bool Init(const std::string& adminPassword, std::string& error);
 
   // Session id, or empty on failure. After 5 failures from one address within
@@ -55,7 +58,7 @@ class Auth {
   NodeStore& store_;
   Clock clock_;
   std::mutex mutex_;
-  std::map<std::string, Session> sessions_;
+  std::map<std::string, Session> sessions_;              // hash of the session id -> session
   std::map<std::string, std::deque<int64_t>> failures_;  // client ip -> failure times
 };
 

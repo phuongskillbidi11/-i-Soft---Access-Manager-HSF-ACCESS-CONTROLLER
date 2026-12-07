@@ -61,7 +61,8 @@
     $('onlineMeterFill').style.width = share + '%';
     $('onlineMeter').hidden = total === 0;
     $('statOfflineNote').textContent = summary.offline > 0 ? 'Not answering' : 'None';
-    $('statAlertsNote').textContent = summary.alerts > 0 ? 'Need a look' : 'All clear';
+    $('statAlertsNote').textContent = summary.alerts > 0 ? 'Need a look'
+      : (summary.alerts_acked > 0 ? summary.alerts_acked + ' acknowledged' : 'All clear');
 
     tone($('tileOnline'), total > 0 && summary.online === total ? 'good' : '');
     tone($('tileOffline'), summary.offline > 0 ? 'critical' : '');
@@ -126,7 +127,7 @@
         Nm.api('GET', '/api/events?take=5')
       ]);
       renderSummary(results[0]);
-      renderAlerts(results[1].alerts);
+      renderAlerts(results[1].alerts.filter(function (alert) { return !alert.acked; }));
       renderEvents(results[2].events);
       $('updatedAt').textContent = 'Updated ' + new Date().toLocaleTimeString();
       $('updatedAt').classList.remove('stale');

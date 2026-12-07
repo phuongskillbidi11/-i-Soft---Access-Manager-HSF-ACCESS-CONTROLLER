@@ -9,6 +9,13 @@
 //   DEMO_CHAOS=0   keep every node up (default: nodes drop out and come back at random)
 //   DEMO_RATE      door passages per node and minute (default 2; 0 = no door events)
 //   DEMO_BASE_PORT first port minus one (default 19000)
+//   DEMO_NOTIFY=1  also stand in for Telegram and a webhook on the first port
+//                  (default 19000): start the manager with
+//                  NM_TELEGRAM_API=http://127.0.0.1:19000, enter any bot token and
+//                  chat id (or the webhook http://127.0.0.1:19000/hook) on Settings,
+//                  and every message the manager sends is printed here;
+//                  GET http://127.0.0.1:19000/down/3 (or /up/3) switches pretend
+//                  node 3 off (on)
 //   DEMO_SECONDS   load check: make events for this many seconds, then compare how
 //                  many were made with how many the manager stored, and exit
 //                  (use a fresh manager, and stay below the 20000 rows it keeps)
@@ -34,6 +41,7 @@ const CHAOS = process.env.DEMO_CHAOS !== '0';
 const RATE = process.env.DEMO_RATE === undefined ? 2 : Math.max(0, Number(process.env.DEMO_RATE) || 0);
 const BASE_PORT = Number(process.env.DEMO_BASE_PORT) || 19000;
 const SECONDS = Number(process.env.DEMO_SECONDS) || 0;
+const NOTIFY = process.env.DEMO_NOTIFY === '1';
 let made = 0;
 const NODE_USER = 'viewer';
 const NODE_PASSWORD = 'demo';
@@ -101,6 +109,30 @@ function serve(node) {
 }
 
 let cookie = '';
+// Stands in for Telegram's bot API and for a webhook: prints what arrives.
+function serveChannel() {
+  return new Promise(function (resolve) {
+    http.createServer((req, res) => {
+      // GET /down/3 and /up/3 switch pretend node 3 off and on, to try a failure by hand.
+      const sw = /^\/(down|up)\/(\d+)$/.exec(req.url);
+      if (sw && nodes[Number(sw[2]) - 1]) {
+        nodes[Number(sw[2]) - 1].up = sw[1] === 'up';
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        return res.end(nodes[Number(sw[2]) - 1].name + ' is ' + sw[1] + '\n');
+      }
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => {
+        let text = body;
+        try { text = JSON.parse(body).text || body; } catch (e) { /* print as it came */ }
+        console.log('[message ' + new Date().toLocaleTimeString() + (req.url === '/hook' ? ' webhook' : ' telegram') + '] ' + text);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+    }).listen(BASE_PORT, '127.0.0.1', resolve);
+  });
+}
+
 async function api(method, path, body) {
   const res = await fetch(MANAGER + path, {
     method,
@@ -230,6 +262,7 @@ async function verdict(timer) {
 
 (async () => {
   await Promise.all(nodes.map(serve));
+  if (NOTIFY) await serveChannel();
   console.log(COUNT + ' pretend nodes on 127.0.0.1:' + (BASE_PORT + 1) + '-' + (BASE_PORT + COUNT));
   await seed();
   if (CHAOS) setInterval(chaos, 10000);

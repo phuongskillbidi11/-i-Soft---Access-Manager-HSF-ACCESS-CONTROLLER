@@ -770,3 +770,11 @@ a.nm-feed-text:hover .nm-feed-title { text-decoration: underline; }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
 }
+
+/* Alerts someone has acknowledged; the note under the detail */
+.nm-row-acked > td { color: var(--nm-muted); }
+.nm-row-acked .nm-tag { opacity: 0.55; }
+.nm-ack { display: flex; align-items: center; gap: 0.35rem; margin-top: 0.2rem; font-size: 0.8rem; color: var(--nm-ok); }
+.nm-ack .nm-icon { width: 14px; height: 14px; flex: none; }
+.nm-link { background: none; border: 0; padding: 0; font: inherit; color: var(--nm-accent); text-decoration: underline; cursor: pointer; }
+#exportButton .nm-icon { width: 14px; height: 14px; vertical-align: -2px; }

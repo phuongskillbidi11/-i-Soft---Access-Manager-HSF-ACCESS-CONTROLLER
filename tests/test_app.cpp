@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 
@@ -24,8 +25,9 @@ struct Server {
   std::unique_ptr<nm::App> app;
   std::string cookie;
 
-  Server() {
+  explicit Server(const std::string& telegramBase = std::string()) {
     nm::HttpGlobalInit();
+    if (!telegramBase.empty()) config.telegramBase = telegramBase;
     std::string key, error;
     nm::LoadOrCreateKey(dir.File("secret.key"), key, error);
     NM_CHECK(store.Open(dir.File("nodes.db"), key, error));
@@ -64,6 +66,28 @@ struct Server {
 };
 
 json Body(const nm::HttpResponse& res) { return json::parse(res.body, nullptr, false); }
+
+size_t AuditCount(Server& s) {
+  size_t total = 0;
+  s.store.AuditList("", 0, 1, total);
+  return total;
+}
+
+std::string LastAction(Server& s) {
+  size_t total = 0;
+  const auto list = s.store.AuditList("", 0, 1, total);
+  return list.empty() ? std::string() : list[0].action;
+}
+
+// Makes an operator with the role and signs in as them.
+void SignInAs(Server& s, const std::string& name, const std::string& role) {
+  NM_CHECK_EQ(s.Call("POST", "/api/operators",
+                     R"({"username":")" + name + R"(","role":")" + role + R"(","password":"long-enough-1"})").status, 201L);
+  nm::HttpResponse res = s.Call("POST", "/api/login", R"({"username":")" + name + R"(","password":"long-enough-1"})");
+  NM_CHECK_EQ(res.status, 200L);
+  const std::string setCookie = res.Header("Set-Cookie");
+  s.cookie = setCookie.substr(0, setCookie.find(';'));
+}
 
 std::string AddBody(const nmtest::FakeNode& fake, const std::string& extra = "") {
   return R"({"ip":"127.0.0.1","port":)" + std::to_string(fake.Port()) + R"(,"name":"Gate 1")" + extra + "}";
@@ -580,4 +604,194 @@ NM_TEST(app_activity_lists_what_the_nodes_logged) {
   NM_CHECK_EQ(Body(s.Call("GET", "/api/events?to=1000")).value("total", -1), 0);
   NM_CHECK_EQ(Body(s.Call("GET", "/api/events?from=4102444800")).value("total", -1), 0);   // the year 2100
   NM_CHECK_EQ(Body(s.Call("GET", "/api/events?from=1700000000&to=4102444800")).value("total", -1), 1);
+}
+
+// ---- operator log, export, acknowledge, notifications ---------------------------
+
+NM_TEST(app_every_write_route_leaves_an_audit_line) {
+  Server s;
+  nmtest::FakeNode fake;
+  fake.Start();
+  NM_CHECK_EQ(s.Call("POST", "/api/login", R"({"username":"admin","password":"wrong"})").status, 401L);
+  NM_CHECK_EQ(LastAction(s), std::string("login_failed"));
+  s.Login();
+  NM_CHECK_EQ(LastAction(s), std::string("login"));
+
+  // Each call must add exactly one line with the action named.
+  auto expect = [&s](const char* action, const std::string& method, const std::string& path, const std::string& body) {
+    const size_t before = AuditCount(s);
+    const long status = s.Call(method, path, body).status;
+    NM_CHECK(status >= 200 && status < 300);
+    NM_CHECK_EQ(AuditCount(s), before + 1);
+    NM_CHECK_EQ(LastAction(s), std::string(action));
+  };
+  expect("node_added", "POST", "/api/nodes", AddBody(fake));
+  expect("node_renamed", "PUT", "/api/nodes/1", R"({"name":"Gate A"})");
+  expect("node_placed", "PUT", "/api/nodes/1/place", R"({"map":"nm1","slot":3})");
+  expect("node_login_saved", "PUT", "/api/nodes/1/credentials", R"({"username":"viewer","password":"pw"})");
+  expect("group_added", "POST", "/api/groups", R"({"name":"Plant 1"})");
+  expect("group_changed", "PUT", "/api/groups/1", R"({"name":"Plant One"})");
+  expect("nodes_grouped", "POST", "/api/group-members", R"({"group_id":1,"node_ids":[1]})");
+  expect("group_removed", "DELETE", "/api/groups/1", "{}");
+  expect("operator_added", "POST", "/api/operators", R"({"username":"guard","role":"viewer","password":"long-enough-1"})");
+  expect("operator_changed", "PUT", "/api/operators/2", R"({"role":"operator"})");
+  expect("operator_removed", "DELETE", "/api/operators/2", "{}");
+  expect("settings_changed", "PUT", "/api/settings", R"({"session_minutes":60})");
+  expect("notify_test", "POST", "/api/settings/notify-test", "{}");
+  expect("password_changed", "PUT", "/api/me/password", R"({"current_password":"hunter2","new_password":"hunter2-new"})");
+  expect("scan", "POST", "/api/scan", R"({"range":"127.0.0.1","port":)" + std::to_string(fake.Port()) + "}");
+  expect("export", "GET", "/api/activity.csv", "");
+  expect("export", "GET", "/api/events.csv", "");
+  s.store.RecordPoll(1, false, "");
+  s.store.RecordPoll(1, false, "");
+  expect("alert_acknowledged", "POST", "/api/alerts/ack", R"({"key":"offline:1","note":"on it"})");
+  expect("alert_ack_removed", "DELETE", "/api/alerts/ack", R"({"key":"offline:1"})");
+  expect("node_removed", "DELETE", "/api/nodes/1", "{}");
+  // Reading leaves nothing.
+  const size_t before = AuditCount(s);
+  s.Call("GET", "/api/nodes");
+  s.Call("GET", "/api/audit");
+  NM_CHECK_EQ(AuditCount(s), before);
+  expect("logout", "POST", "/api/logout", "{}");
+}
+
+NM_TEST(app_audit_is_for_administrators_and_holds_no_secrets) {
+  nmtest::FakeNode fake;
+  fake.Start();
+  Server s("http://127.0.0.1:" + std::to_string(fake.Port()));
+  NM_CHECK_EQ(s.Call("GET", "/api/audit").status, 401L);
+  s.Login();
+  NM_CHECK_EQ(s.Call("POST", "/api/nodes", AddBody(fake)).status, 201L);
+  NM_CHECK_EQ(s.Call("PUT", "/api/nodes/1/credentials", R"({"username":"viewer","password":"NODE-PW-777"})").status, 200L);
+  NM_CHECK_EQ(s.Call("PUT", "/api/settings",
+                     R"({"notify_enabled":true,"telegram_chat_id":"-100123","telegram_token":"BOT-TOKEN-999","webhook_url":"http://127.0.0.1:1/HOOK-SECRET-555"})").status, 200L);
+
+  // The secrets are stored, said to be set, and shown nowhere.
+  NM_CHECK_EQ(s.store.GetNotifySecret("telegram_token"), std::string("BOT-TOKEN-999"));
+  const nm::HttpResponse settings = s.Call("GET", "/api/settings");
+  NM_CHECK(Body(settings).value("telegram_token_set", false));
+  NM_CHECK(Body(settings).value("webhook_url_set", false));
+  nm::HttpResponse audit = s.Call("GET", "/api/audit?take=200");
+  NM_CHECK_EQ(audit.status, 200L);
+  NM_CHECK(Body(audit)["entries"].size() >= 3);
+  NM_CHECK_EQ(Body(s.Call("GET", "/api/audit?search=node_login")).value("total", 0), 1);
+  for (const std::string& body : {settings.body, audit.body, s.Call("GET", "/api/events").body}) {
+    for (const char* secret : {"NODE-PW-777", "BOT-TOKEN-999", "HOOK-SECRET-555", "hunter2"}) {
+      NM_CHECK(body.find(secret) == std::string::npos);
+    }
+  }
+  // "" leaves a secret, null removes it.
+  NM_CHECK_EQ(s.Call("PUT", "/api/settings", R"({"telegram_token":"","webhook_url":null})").status, 200L);
+  NM_CHECK_EQ(s.store.GetNotifySecret("telegram_token"), std::string("BOT-TOKEN-999"));
+  NM_CHECK_EQ(s.store.GetNotifySecret("webhook_url"), std::string());
+  NM_CHECK_EQ(s.Call("PUT", "/api/settings", R"({"webhook_url":"ftp://x"})").status, 400L);
+  NM_CHECK_EQ(s.Call("PUT", "/api/settings", R"({"notify_enabled":"yes"})").status, 400L);
+
+  // The test message goes to the stand-in, with the chat id.
+  nm::HttpResponse test = s.Call("POST", "/api/settings/notify-test", "{}");
+  NM_CHECK(Body(test).value("ok", false));
+  NM_CHECK_EQ(fake.Received().size(), size_t{1});
+  NM_CHECK(fake.Received()[0].find("-100123") != std::string::npos);
+  fake.notifyStatus = 500;
+  test = s.Call("POST", "/api/settings/notify-test", "{}");
+  NM_CHECK(!Body(test).value("ok", true));
+  NM_CHECK(Body(test).value("error", "").find("HTTP 500") != std::string::npos);
+  NM_CHECK(test.body.find("BOT-TOKEN-999") == std::string::npos);
+
+  SignInAs(s, "guard", "operator");
+  NM_CHECK_EQ(s.Call("GET", "/api/audit").status, 403L);
+  NM_CHECK_EQ(s.Call("POST", "/api/settings/notify-test", "{}").status, 403L);
+}
+
+NM_TEST(app_exports_what_the_filters_show_as_csv) {
+  Server s;
+  NM_CHECK_EQ(s.Call("GET", "/api/activity.csv").status, 401L);
+  s.Login();
+  nmtest::FakeNode fake;
+  fake.Start();
+  NM_CHECK_EQ(s.Call("POST", "/api/nodes", AddBody(fake)).status, 201L);
+  std::vector<nm::Activity> entries(3);
+  for (int i = 0; i < 3; ++i) {
+    entries[i].nodeId = 1;
+    entries[i].remoteId = i + 1;
+    entries[i].at = "2026-12-07 0" + std::to_string(8 + i % 2) + ":00:00";
+    entries[i].type = "uhf_access";
+    entries[i].result = i == 1 ? "Denied" : "Granted";
+    entries[i].event = i == 1 ? "UNKNOWN_CARD" : "OK";
+    entries[i].door = "GATE-01";
+    entries[i].side = "entry";
+    entries[i].fields = i == 1 ? R"({"summary":"=cmd, \"x\"","vehicle_name":"Xe tải Nguyễn","result":"Denied"})"
+                               : R"({"summary":"passed","card_numbers":"123"})";
+  }
+  NM_CHECK_EQ(s.store.AddActivity(entries), size_t{3});
+
+  nm::HttpResponse all = s.Call("GET", "/api/activity.csv");
+  NM_CHECK_EQ(all.status, 200L);
+  NM_CHECK(all.Header("Content-Type").find("text/csv") != std::string::npos);
+  NM_CHECK(all.Header("Content-Disposition").find("attachment; filename=\"activity-") != std::string::npos);
+  NM_CHECK_EQ(all.body.substr(0, 3), std::string("\xEF\xBB\xBF"));
+  auto lines = [](const std::string& body) { return static_cast<int>(std::count(body.begin(), body.end(), '\n')); };
+  NM_CHECK_EQ(lines(all.body), 4);   // the head and three entries
+  NM_CHECK(all.body.find("Time,Result,Event,Node,Door,Side,Summary,Other fields\r\n") != std::string::npos);
+
+  nm::HttpResponse denied = s.Call("GET", "/api/activity.csv?result=Denied");
+  NM_CHECK_EQ(lines(denied.body), 2);
+  // A cell that would run as a formula is defused, and quotes are doubled.
+  NM_CHECK(denied.body.find("\"'=cmd, \"\"x\"\"\"") != std::string::npos);
+  NM_CHECK(denied.body.find("vehicle_name=Xe tải Nguyễn") != std::string::npos);
+  size_t total = 0;
+  const auto log = s.store.AuditList("export", 0, 5, total);
+  NM_CHECK_EQ(total, size_t{2});
+  NM_CHECK(log[0].detail.find("1 lines; result=Denied") != std::string::npos);
+
+  nm::HttpResponse manager = s.Call("GET", "/api/events.csv?kind=node_added");
+  NM_CHECK_EQ(manager.status, 200L);
+  NM_CHECK_EQ(lines(manager.body), 2);
+  NM_CHECK(manager.body.find("node_added,Gate 1,127.0.0.1:") != std::string::npos);
+
+  // A viewer may export too (they see the same lines on the page).
+  SignInAs(s, "watcher", "viewer");
+  NM_CHECK_EQ(s.Call("GET", "/api/activity.csv").status, 200L);
+}
+
+NM_TEST(app_alert_can_be_acknowledged) {
+  Server s;
+  s.Login();
+  nmtest::FakeNode fake;
+  fake.Start();
+  NM_CHECK_EQ(s.Call("POST", "/api/nodes", AddBody(fake)).status, 201L);
+  NM_CHECK_EQ(s.Call("POST", "/api/alerts/ack", R"({"key":"offline:1"})").status, 404L);   // not true now
+  s.store.RecordPoll(1, false, "");
+  s.store.RecordPoll(1, false, "");
+  json summary = Body(s.Call("GET", "/api/summary"));
+  NM_CHECK_EQ(summary.value("alerts", -1), 1);
+  NM_CHECK_EQ(summary.value("alerts_acked", -1), 0);
+  json alert = Body(s.Call("GET", "/api/alerts"))["alerts"][0];
+  NM_CHECK_EQ(alert.value("key", ""), std::string("offline:1"));
+  NM_CHECK(!alert.value("acked", true));
+
+  NM_CHECK_EQ(s.Call("POST", "/api/alerts/ack", R"({"key":"offline:1","note":"checking the cable"})").status, 200L);
+  summary = Body(s.Call("GET", "/api/summary"));
+  NM_CHECK_EQ(summary.value("alerts", -1), 0);
+  NM_CHECK_EQ(summary.value("alerts_acked", -1), 1);
+  alert = Body(s.Call("GET", "/api/alerts"))["alerts"][0];
+  NM_CHECK(alert.value("acked", false));
+  NM_CHECK_EQ(alert.value("acked_by", ""), std::string("admin"));
+  NM_CHECK_EQ(alert.value("note", ""), std::string("checking the cable"));
+
+  NM_CHECK_EQ(s.Call("DELETE", "/api/alerts/ack", R"({"key":"offline:1"})").status, 200L);
+  NM_CHECK_EQ(Body(s.Call("GET", "/api/summary")).value("alerts", -1), 1);
+  NM_CHECK_EQ(s.Call("DELETE", "/api/alerts/ack", R"({"key":"offline:1"})").status, 404L);
+  NM_CHECK_EQ(s.Call("POST", "/api/alerts/ack", R"({"key":"offline:1"})").status, 200L);
+
+  // Back online and offline again: a new alert, nobody on it yet.
+  s.store.RecordPoll(1, true, "1.2.5");
+  NM_CHECK_EQ(Body(s.Call("GET", "/api/alerts"))["alerts"].size(), size_t{0});
+  s.store.RecordPoll(1, false, "");
+  s.store.RecordPoll(1, false, "");
+  NM_CHECK_EQ(Body(s.Call("GET", "/api/summary")).value("alerts", -1), 1);
+  NM_CHECK(s.store.Acks().empty());
+
+  SignInAs(s, "watcher", "viewer");
+  NM_CHECK_EQ(s.Call("POST", "/api/alerts/ack", R"({"key":"offline:1"})").status, 403L);
 }

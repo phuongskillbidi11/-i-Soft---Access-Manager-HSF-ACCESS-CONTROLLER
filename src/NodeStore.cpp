@@ -73,6 +73,26 @@ const char* kSchema =
     "CREATE TABLE IF NOT EXISTS settings ("
     "  key TEXT PRIMARY KEY,"
     "  value TEXT NOT NULL"
+    ");"
+    "CREATE TABLE IF NOT EXISTS audit ("
+    "  id INTEGER PRIMARY KEY,"
+    "  at INTEGER NOT NULL,"
+    "  operator TEXT NOT NULL DEFAULT '',"
+    "  action TEXT NOT NULL,"
+    "  target TEXT NOT NULL DEFAULT '',"
+    "  detail TEXT NOT NULL DEFAULT '',"
+    "  address TEXT NOT NULL DEFAULT ''"
+    ");"
+    "CREATE TABLE IF NOT EXISTS sessions ("
+    "  key TEXT PRIMARY KEY,"
+    "  operator_id INTEGER NOT NULL,"
+    "  expiry INTEGER NOT NULL"
+    ");"
+    "CREATE TABLE IF NOT EXISTS alert_acks ("
+    "  alert_key TEXT PRIMARY KEY,"
+    "  operator TEXT NOT NULL DEFAULT '',"
+    "  at INTEGER NOT NULL,"
+    "  note TEXT NOT NULL DEFAULT ''"
     ");";
 
 std::string Lower(std::string text) {
@@ -151,6 +171,20 @@ bool NodeStore::Open(const std::string& path, const std::string& key, std::strin
     else if (name == "misses_before_offline") settings_.missesBeforeOffline = value;
     else if (name == "session_minutes") settings_.sessionMinutes = value;
     else if (name == "event_retention") settings_.eventRetention = value;
+    else if (name == "notify_enabled") settings_.notifyEnabled = value != 0;
+    else if (name == "notify_after_sec") settings_.notifyAfterSec = value;
+    else if (name == "notify_on_online") settings_.notifyOnOnline = value != 0;
+    else if (name == "notify_on_login_failed") settings_.notifyOnLoginFailed = value != 0;
+    else if (name == "telegram_chat_id") settings_.telegramChatId = Text(row, "value");
+  }
+  acks_.clear();
+  for (const auto& row : db_.Query("SELECT alert_key, operator, at, note FROM alert_acks", {}).rows) {
+    AlertAck ack;
+    ack.key = Text(row, "alert_key");
+    ack.op = Text(row, "operator");
+    ack.at = Int(row, "at");
+    ack.note = Text(row, "note");
+    acks_[ack.key] = ack;
   }
 
   hsf::SqlResult rows = db_.Query(
@@ -922,7 +956,11 @@ bool NodeStore::SetSettings(const Settings& settings) {
   const std::pair<const char*, int> values[] = {{"poll_interval_sec", settings.pollIntervalSec},
                                                 {"misses_before_offline", settings.missesBeforeOffline},
                                                 {"session_minutes", settings.sessionMinutes},
-                                                {"event_retention", settings.eventRetention}};
+                                                {"event_retention", settings.eventRetention},
+                                                {"notify_enabled", settings.notifyEnabled ? 1 : 0},
+                                                {"notify_after_sec", settings.notifyAfterSec},
+                                                {"notify_on_online", settings.notifyOnOnline ? 1 : 0},
+                                                {"notify_on_login_failed", settings.notifyOnLoginFailed ? 1 : 0}};
   std::string ignored;
   db_.Begin(ignored);
   bool ok = true;
@@ -931,15 +969,218 @@ bool NodeStore::SetSettings(const Settings& settings) {
                {hsf::SqlValue::Text(value.first), hsf::SqlValue::Text(std::to_string(value.second))}) &&
          ok;
   }
+  ok = WriteText("telegram_chat_id", settings.telegramChatId) && ok;
   db_.Commit(ignored);
   if (!ok) return false;
   // A shorter history takes effect now, not at the next hundredth event.
   if (settings.eventRetention < settings_.eventRetention) {
     Write("DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events) - ?",
           {hsf::SqlValue::Int(settings.eventRetention)});
+    Write("DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?",
+          {hsf::SqlValue::Int(settings.eventRetention)});
   }
   settings_ = settings;
   return true;
+}
+
+// Callers hold the lock.
+std::string NodeStore::ReadText(const std::string& key) const {
+  hsf::SqlResult row = db_.Query("SELECT value FROM settings WHERE key = ?", {hsf::SqlValue::Text(key)});
+  return row.ok && !row.rows.empty() ? Text(row.rows[0], "value") : std::string();
+}
+
+bool NodeStore::WriteText(const std::string& key, const std::string& value) {
+  return Write("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+               {hsf::SqlValue::Text(key), hsf::SqlValue::Text(value)});
+}
+
+// ---- notifications ------------------------------------------------------------
+
+bool NodeStore::SetNotifySecret(const std::string& name, const std::string& plain) {
+  if (name != "telegram_token" && name != "webhook_url") return false;
+  std::lock_guard<std::mutex> lock(mutex_);
+  return WriteText("secret_" + name, plain.empty() ? std::string() : Encrypt(key_, plain));
+}
+
+std::string NodeStore::GetNotifySecret(const std::string& name) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const std::string stored = ReadText("secret_" + name);
+  std::string plain;
+  if (stored.empty() || !Decrypt(key_, stored, plain)) return std::string();
+  return plain;
+}
+
+std::string NodeStore::NotifyState() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return ReadText("notify_state");
+}
+
+bool NodeStore::SetNotifyState(const std::string& state) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return WriteText("notify_state", state);
+}
+
+void NodeStore::SetNotifyError(const std::string& text) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (ReadText("notify_error") == text) return;   // the same failure again: keep its first time
+  WriteText("notify_error", text);
+  WriteText("notify_error_at", text.empty() ? "0" : std::to_string(clock_()));
+}
+
+void NodeStore::GetNotifyError(std::string& text, int64_t& at) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  text = ReadText("notify_error");
+  at = std::atoll(ReadText("notify_error_at").c_str());
+}
+
+std::vector<Event> NodeStore::EventsAfter(int64_t id, size_t limit) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<Event> events;
+  hsf::SqlResult rows = db_.Query(
+      "SELECT id, at, kind, node_id, node_name, node_ip, detail FROM events WHERE id > ? ORDER BY id LIMIT ?",
+      {hsf::SqlValue::Int(id), hsf::SqlValue::Int(static_cast<int64_t>(limit))});
+  if (!rows.ok) return events;
+  for (const auto& row : rows.rows) {
+    Event event;
+    event.id = Int(row, "id");
+    event.at = Int(row, "at");
+    event.kind = Text(row, "kind");
+    event.nodeId = Int(row, "node_id");
+    event.nodeName = Text(row, "node_name");
+    event.nodeIp = Text(row, "node_ip");
+    event.detail = Text(row, "detail");
+    events.push_back(std::move(event));
+  }
+  return events;
+}
+
+int64_t NodeStore::NewestEventId() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  hsf::SqlResult row = db_.Query("SELECT COALESCE(MAX(id), 0) AS n FROM events", {});
+  return row.ok && !row.rows.empty() ? Int(row.rows[0], "n") : 0;
+}
+
+// ---- operator log -------------------------------------------------------------
+
+void NodeStore::AddAudit(const AuditEntry& entry) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  hsf::SqlResult result;
+  if (!Write("INSERT INTO audit (at, operator, action, target, detail, address) VALUES (?, ?, ?, ?, ?, ?)",
+             {hsf::SqlValue::Int(clock_()), hsf::SqlValue::Text(entry.op), hsf::SqlValue::Text(entry.action),
+              hsf::SqlValue::Text(entry.target), hsf::SqlValue::Text(entry.detail),
+              hsf::SqlValue::Text(entry.address)},
+             &result)) {
+    return;
+  }
+  // Changes by people are rare next to node events: trimmed at every line.
+  const int64_t keep = settings_.eventRetention;
+  if (result.last_insert_id > keep) {
+    Write("DELETE FROM audit WHERE id <= ?", {hsf::SqlValue::Int(result.last_insert_id - keep)});
+  }
+}
+
+std::vector<AuditEntry> NodeStore::AuditList(const std::string& search, size_t skip, size_t take,
+                                             size_t& total) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  total = 0;
+  std::vector<AuditEntry> entries;
+  const std::string where =
+      " WHERE (?1 = '' OR operator LIKE ?2 OR action LIKE ?2 OR target LIKE ?2 OR detail LIKE ?2)";
+  const std::vector<hsf::SqlValue> filter = {hsf::SqlValue::Text(search), hsf::SqlValue::Text("%" + search + "%")};
+  hsf::SqlResult count = db_.Query("SELECT COUNT(*) AS n FROM audit" + where, filter);
+  if (!count.ok || count.rows.empty()) return entries;
+  total = static_cast<size_t>(Int(count.rows[0], "n"));
+
+  std::vector<hsf::SqlValue> params = filter;
+  params.push_back(hsf::SqlValue::Int(static_cast<int64_t>(take)));
+  params.push_back(hsf::SqlValue::Int(static_cast<int64_t>(skip)));
+  hsf::SqlResult rows = db_.Query(
+      "SELECT id, at, operator, action, target, detail, address FROM audit" + where +
+          " ORDER BY id DESC LIMIT ?3 OFFSET ?4",
+      params);
+  if (!rows.ok) return entries;
+  for (const auto& row : rows.rows) {
+    AuditEntry entry;
+    entry.id = Int(row, "id");
+    entry.at = Int(row, "at");
+    entry.op = Text(row, "operator");
+    entry.action = Text(row, "action");
+    entry.target = Text(row, "target");
+    entry.detail = Text(row, "detail");
+    entry.address = Text(row, "address");
+    entries.push_back(std::move(entry));
+  }
+  return entries;
+}
+
+// ---- alert acknowledgements ---------------------------------------------------
+
+bool NodeStore::SaveSession(const StoredSession& session) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return Write("INSERT OR REPLACE INTO sessions (key, operator_id, expiry) VALUES (?, ?, ?)",
+               {hsf::SqlValue::Text(session.key), hsf::SqlValue::Int(session.operatorId),
+                hsf::SqlValue::Int(session.expiry)});
+}
+
+void NodeStore::RemoveSession(const std::string& key) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Write("DELETE FROM sessions WHERE key = ?", {hsf::SqlValue::Text(key)});
+}
+
+std::vector<StoredSession> NodeStore::LiveSessions(int64_t now) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Write("DELETE FROM sessions WHERE expiry <= ?", {hsf::SqlValue::Int(now)});
+  std::vector<StoredSession> out;
+  for (const auto& row : db_.Query("SELECT key, operator_id, expiry FROM sessions", {}).rows) {
+    StoredSession session;
+    session.key = Text(row, "key");
+    session.operatorId = Int(row, "operator_id");
+    session.expiry = Int(row, "expiry");
+    out.push_back(session);
+  }
+  return out;
+}
+
+bool NodeStore::AckAlert(const std::string& key, const std::string& op, const std::string& note) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  AlertAck ack;
+  ack.key = key;
+  ack.op = op;
+  ack.at = clock_();
+  ack.note = note;
+  if (!Write("INSERT INTO alert_acks (alert_key, operator, at, note) VALUES (?, ?, ?, ?)"
+             " ON CONFLICT(alert_key) DO UPDATE SET operator = excluded.operator, at = excluded.at, note = excluded.note",
+             {hsf::SqlValue::Text(key), hsf::SqlValue::Text(op), hsf::SqlValue::Int(ack.at),
+              hsf::SqlValue::Text(note)})) {
+    return false;
+  }
+  acks_[key] = ack;
+  return true;
+}
+
+bool NodeStore::UnackAlert(const std::string& key) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (acks_.erase(key) == 0) return false;
+  Write("DELETE FROM alert_acks WHERE alert_key = ?", {hsf::SqlValue::Text(key)});
+  return true;
+}
+
+std::map<std::string, AlertAck> NodeStore::Acks() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return acks_;
+}
+
+void NodeStore::ClearAcksExcept(const std::vector<std::string>& keys) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (acks_.empty()) return;   // the usual case, on every request: nothing to do
+  for (auto it = acks_.begin(); it != acks_.end();) {
+    if (std::find(keys.begin(), keys.end(), it->first) != keys.end()) {
+      ++it;
+      continue;
+    }
+    Write("DELETE FROM alert_acks WHERE alert_key = ?", {hsf::SqlValue::Text(it->first)});
+    it = acks_.erase(it);
+  }
 }
 
 uint64_t NodeStore::DbWrites() const {

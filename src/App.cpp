@@ -5,12 +5,15 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <ctime>
 #include <future>
 
 #include <crow.h>
 #include <nlohmann/json.hpp>
 
+#include "Csv.h"
 #include "HttpClient.h"
+#include "Notifier.h"
 #include "Scan.h"
 #include "hsf/security/PasswordHash.h"
 
@@ -114,6 +117,42 @@ bool IntField(const json& body, const char* name, int low, int high, int& value)
   if (given < low || given > high) return false;
   value = static_cast<int>(given);
   return true;
+}
+
+// False when the field is present but not true / false.
+bool BoolField(const json& body, const char* name, bool& value) {
+  auto it = body.find(name);
+  if (it == body.end()) return true;
+  if (!it->is_boolean()) return false;
+  value = it->get<bool>();
+  return true;
+}
+
+// Local time as "2026-12-07 15:16:05"; with `compact`, "20261207-1516" for a file name.
+std::string TimeText(int64_t at, bool compact = false) {
+  const std::time_t time = static_cast<std::time_t>(at);
+  std::tm parts{};
+#ifdef _WIN32
+  localtime_s(&parts, &time);
+#else
+  localtime_r(&time, &parts);
+#endif
+  char text[32];
+  std::strftime(text, sizeof(text), compact ? "%Y%m%d-%H%M" : "%Y-%m-%d %H:%M:%S", &parts);
+  return text;
+}
+
+// Lines an export may hold.
+constexpr size_t kMaxExportLines = 20000;
+
+// A file to download. The byte-order mark makes a spreadsheet read the text as UTF-8.
+void SendCsv(crow::response& res, const std::string& name, const std::string& lines) {
+  res.code = 200;
+  res.set_header("Content-Type", "text/csv; charset=utf-8");
+  res.set_header("Content-Disposition", "attachment; filename=\"" + name + "\"");
+  res.set_header("Cache-Control", "no-store");
+  res.body = "\xEF\xBB\xBF" + lines;
+  res.end();
 }
 
 json PartJson(const NodeClient::Result& result) {
@@ -251,6 +290,84 @@ struct App::Impl {
     return true;
   }
 
+  // One line in the operator log. Never pass a password, a token or a webhook
+  // address as target or detail.
+  void Audit(const crow::request& req, const std::string& who, const std::string& action,
+             const std::string& target = std::string(), const std::string& detail = std::string()) {
+    AuditEntry entry;
+    entry.op = who.substr(0, 64);
+    entry.action = action;
+    entry.target = target.substr(0, 200);
+    entry.detail = detail.substr(0, 400);
+    entry.address = req.remote_ip_address;
+    store.AddAudit(entry);
+  }
+
+  static std::string NodeLabel(const Node& node) {
+    return node.name.empty() ? node.ip + ":" + std::to_string(node.port) : node.name;
+  }
+
+  ActivityFilter ReadActivityFilter(const crow::request& req) {
+    auto text = [&req](const char* key) {
+      const char* value = req.url_params.get(key);
+      std::string out = value ? value : "";
+      if (out.size() > 200) out.resize(200);
+      return out;
+    };
+    // The date boxes of the page give "2026-12-07T15:16"; the nodes write a space.
+    auto moment = [&text](const char* key) {
+      std::string out = text(key);
+      if (out.size() > 10 && out[10] == 'T') out[10] = ' ';
+      return out;
+    };
+    ActivityFilter filter;
+    filter.search = text("search");
+    filter.type = text("type");
+    filter.result = text("result");
+    filter.event = text("event");
+    filter.nodeId = static_cast<int64_t>(QueryNumber(req, "node", 0));
+    filter.from = moment("from");
+    filter.to = moment("to");
+    filter.sort = text("sort");
+    filter.descending = text("dir") != "asc";
+    return filter;
+  }
+
+  // The filters of a request as one line, for the operator log.
+  static std::string FilterText(const crow::request& req) {
+    std::string out;
+    for (const char* key : {"search", "type", "result", "event", "node", "kind", "from", "to"}) {
+      const char* value = req.url_params.get(key);
+      if (!value || !*value || std::string(value) == "0") continue;
+      if (!out.empty()) out += ", ";
+      out += std::string(key) + "=" + std::string(value).substr(0, 60);
+    }
+    return out.empty() ? "no filter" : out;
+  }
+
+  json SettingsJson() {
+    const Settings now = store.GetSettings();
+    std::string notifyError;
+    int64_t notifyErrorAt = 0;
+    store.GetNotifyError(notifyError, notifyErrorAt);
+    // The bot token and the webhook address never leave the server: only
+    // whether one is set.
+    return {{"poll_interval_sec", EffectivePollSec()},
+            {"misses_before_offline", now.missesBeforeOffline},
+            {"session_minutes", now.sessionMinutes},
+            {"event_retention", now.eventRetention},
+            {"notify_enabled", now.notifyEnabled},
+            {"notify_after_sec", now.notifyAfterSec},
+            {"notify_on_online", now.notifyOnOnline},
+            {"notify_on_login_failed", now.notifyOnLoginFailed},
+            {"telegram_chat_id", now.telegramChatId},
+            {"telegram_token_set", !store.GetNotifySecret("telegram_token").empty()},
+            {"webhook_url_set", !store.GetNotifySecret("webhook_url").empty()},
+            {"notify_last_error", notifyError},
+            {"notify_last_error_at", notifyErrorAt},
+            {"server", {{"version", NM_VERSION}, {"bind", config.bind}, {"port", app.port()}}}};
+  }
+
   int EffectivePollSec() {
     const int stored = store.GetSettings().pollIntervalSec;
     return stored > 0 ? stored : config.pollIntervalSec;
@@ -272,8 +389,11 @@ struct App::Impl {
       }
     }
     json alerts = json::array();
-    auto add = [&alerts](const char* severity, const char* kind, const Node& node, const std::string& detail) {
+    std::vector<std::string> keys;
+    auto add = [&alerts, &keys](const char* severity, const char* kind, const Node& node, const std::string& detail) {
+      keys.push_back(std::string(kind) + ":" + std::to_string(node.id));
       alerts.push_back({{"severity", severity},
+                        {"key", keys.back()},
                         {"kind", kind},
                         {"node_id", node.id},
                         {"node_name", node.name},
@@ -291,6 +411,17 @@ struct App::Impl {
       if (counts.size() > 1 && !node.version.empty() && node.version != common) {
         add("info", "version_differs", node, "Runs " + node.version + "; most nodes run " + common);
       }
+    }
+    // "Someone is on it": the mark stays while the alert is true and goes with it.
+    store.ClearAcksExcept(keys);
+    const std::map<std::string, AlertAck> acks = store.Acks();
+    for (auto& alert : alerts) {
+      auto ack = acks.find(alert["key"].get<std::string>());
+      alert["acked"] = ack != acks.end();
+      if (ack == acks.end()) continue;
+      alert["acked_by"] = ack->second.op;
+      alert["acked_at"] = ack->second.at;
+      alert["note"] = ack->second.note;
     }
     return alerts;
   }
@@ -352,13 +483,20 @@ void App::Impl::RegisterRoutes() {
     if (body.is_object()) {
       session = auth.Login(StringField(body, "username"), StringField(body, "password"), req.remote_ip_address);
     }
-    if (session.empty()) return SendError(res, 401, "INVALID_CREDENTIALS");
+    const std::string typed = body.is_object() ? StringField(body, "username") : std::string();
+    if (session.empty()) {
+      Audit(req, typed, "login_failed");
+      return SendError(res, 401, "INVALID_CREDENTIALS");
+    }
+    Audit(req, typed, "login");
     res.set_header("Set-Cookie", std::string(kCookieName) + "=" + session + "; HttpOnly; SameSite=Strict; Path=/");
     SendJson(res, 200, {{"ok", true}});
   });
 
   CROW_ROUTE(app, "/api/logout").methods(crow::HTTPMethod::Post)([this](const crow::request& req, crow::response& res) {
-    if (!Allow(req, res, Need::Any)) return;
+    Operator who;
+    if (!Allow(req, res, Need::Any, &who)) return;
+    Audit(req, who.username, "logout");
     auth.Logout(CookieValue(req, kCookieName));
     res.set_header("Set-Cookie", std::string(kCookieName) + "=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
     SendJson(res, 200, {{"ok", true}});
@@ -388,13 +526,15 @@ void App::Impl::RegisterRoutes() {
         }
         if (!store.SetOperatorPassword(who.id, hsf::PasswordHash::Hash(next))) return SendError(res, 500, "STORE_FAILED");
         auth.DropSessions(who.id, CookieValue(req, kCookieName));
+        Audit(req, who.username, "password_changed");
         SendJson(res, 200, {{"ok", true}});
       });
 
   // ---- groups -------------------------------------------------------------
   CROW_ROUTE(app, "/api/groups")
       .methods(crow::HTTPMethod::Get, crow::HTTPMethod::Post)([this](const crow::request& req, crow::response& res) {
-        if (!Allow(req, res)) return;
+        Operator who;
+        if (!Allow(req, res, Need::Auto, &who)) return;
         if (req.method == crow::HTTPMethod::Get) {
           json list = json::array();
           for (const auto& group : store.Groups()) list.push_back(GroupJson(group));
@@ -418,15 +558,18 @@ void App::Impl::RegisterRoutes() {
         if (!store.AddGroup(name, note, group, error)) {
           return SendError(res, error == "DUPLICATE" ? 409 : 500, error == "DUPLICATE" ? "DUPLICATE" : "STORE_FAILED");
         }
+        Audit(req, who.username, "group_added", group.name);
         SendJson(res, 201, GroupJson(group));
       });
 
   CROW_ROUTE(app, "/api/groups/<int>")
       .methods(crow::HTTPMethod::Put, crow::HTTPMethod::Delete)(
           [this](const crow::request& req, crow::response& res, int id) {
-            if (!Allow(req, res)) return;
+            Operator who;
+        if (!Allow(req, res, Need::Auto, &who)) return;
             if (req.method == crow::HTTPMethod::Delete) {
               if (!store.RemoveGroup(id)) return SendError(res, 404, "NOT_FOUND");
+              Audit(req, who.username, "group_removed", "group " + std::to_string(id));
               return SendJson(res, 200, {{"ok", true}});
             }
             const json body = json::parse(req.body, nullptr, false);
@@ -439,6 +582,7 @@ void App::Impl::RegisterRoutes() {
               if (error == "NOT_FOUND") return SendError(res, 404, "NOT_FOUND");
               return SendError(res, error == "DUPLICATE" ? 409 : 500, error == "DUPLICATE" ? "DUPLICATE" : "STORE_FAILED");
             }
+            Audit(req, who.username, "group_changed", name);
             SendJson(res, 200, {{"ok", true}});
           });
 
@@ -446,7 +590,8 @@ void App::Impl::RegisterRoutes() {
   // takes them out of any group.
   CROW_ROUTE(app, "/api/group-members")
       .methods(crow::HTTPMethod::Post)([this](const crow::request& req, crow::response& res) {
-        if (!Allow(req, res)) return;
+        Operator who;
+        if (!Allow(req, res, Need::Auto, &who)) return;
         const json body = json::parse(req.body, nullptr, false);
         if (!body.is_object()) return SendError(res, 400, "BAD_REQUEST");
         auto group = body.find("group_id");
@@ -461,13 +606,16 @@ void App::Impl::RegisterRoutes() {
         }
         const int moved = store.SetGroup(nodeIds, group->get<int64_t>());
         if (moved < 0) return SendError(res, 404, "NOT_FOUND");
+        Audit(req, who.username, "nodes_grouped", "group " + std::to_string(group->get<int64_t>()),
+              std::to_string(moved) + " of " + std::to_string(nodeIds.size()) + " nodes moved");
         SendJson(res, 200, {{"moved", moved}});
       });
 
   // ---- operators (administrators only) ------------------------------------
   CROW_ROUTE(app, "/api/operators")
       .methods(crow::HTTPMethod::Get, crow::HTTPMethod::Post)([this](const crow::request& req, crow::response& res) {
-        if (!Allow(req, res, Need::Admin)) return;
+        Operator who;
+        if (!Allow(req, res, Need::Admin, &who)) return;
         if (req.method == crow::HTTPMethod::Get) {
           json list = json::array();
           for (const auto& op : store.Operators()) list.push_back(OperatorJson(op));
@@ -485,6 +633,7 @@ void App::Impl::RegisterRoutes() {
         if (!store.AddOperator(username, hsf::PasswordHash::Hash(password), role, created, error)) {
           return SendError(res, error == "DUPLICATE" ? 409 : 500, error == "DUPLICATE" ? "DUPLICATE" : "STORE_FAILED");
         }
+        Audit(req, who.username, "operator_added", created.username, "role " + created.role);
         SendJson(res, 201, OperatorJson(created));
       });
 
@@ -506,6 +655,7 @@ void App::Impl::RegisterRoutes() {
                 return SendError(res, error == "LAST_ADMIN" ? 409 : 500, error == "LAST_ADMIN" ? "LAST_ADMIN" : "STORE_FAILED");
               }
               auth.DropSessions(id);
+              Audit(req, who.username, "operator_removed", target.username);
               return SendJson(res, 200, {{"ok", true}});
             }
 
@@ -532,13 +682,17 @@ void App::Impl::RegisterRoutes() {
               auth.DropSessions(id);  // a reset password signs the operator out
             }
             store.GetOperator(id, target);
+            Audit(req, who.username, "operator_changed", target.username,
+                  "role " + target.role + (target.enabled ? ", enabled" : ", disabled") +
+                      (password.empty() ? "" : ", password reset"));
             SendJson(res, 200, OperatorJson(target));
           });
 
   // ---- settings (administrators only) -------------------------------------
   CROW_ROUTE(app, "/api/settings")
       .methods(crow::HTTPMethod::Get, crow::HTTPMethod::Put)([this](const crow::request& req, crow::response& res) {
-        if (!Allow(req, res, Need::Admin)) return;
+        Operator who;
+        if (!Allow(req, res, Need::Admin, &who)) return;
         if (req.method == crow::HTTPMethod::Put) {
           const json body = json::parse(req.body, nullptr, false);
           if (!body.is_object()) return SendError(res, 400, "BAD_REQUEST");
@@ -547,24 +701,91 @@ void App::Impl::RegisterRoutes() {
           if (!IntField(body, "poll_interval_sec", 2, 3600, next.pollIntervalSec) ||
               !IntField(body, "misses_before_offline", 1, 10, next.missesBeforeOffline) ||
               !IntField(body, "session_minutes", 5, 1440, next.sessionMinutes) ||
-              !IntField(body, "event_retention", 100, 100000, next.eventRetention)) {
+              !IntField(body, "event_retention", 100, 100000, next.eventRetention) ||
+              !IntField(body, "notify_after_sec", 0, 3600, next.notifyAfterSec) ||
+              !BoolField(body, "notify_enabled", next.notifyEnabled) ||
+              !BoolField(body, "notify_on_online", next.notifyOnOnline) ||
+              !BoolField(body, "notify_on_login_failed", next.notifyOnLoginFailed)) {
             return SendError(res, 400, "BAD_REQUEST");
           }
+          if (body.contains("telegram_chat_id")) {
+            if (!body["telegram_chat_id"].is_string()) return SendError(res, 400, "BAD_REQUEST");
+            next.telegramChatId = body["telegram_chat_id"].get<std::string>();
+            if (next.telegramChatId.size() > 64) return SendError(res, 400, "BAD_REQUEST");
+          }
+          // The two secrets: a text sets it, null removes it, "" or absent leaves it.
+          std::string changedSecrets;
+          for (const char* name : {"telegram_token", "webhook_url"}) {
+            auto it = body.find(name);
+            if (it == body.end()) continue;
+            if (it->is_null()) {
+              store.SetNotifySecret(name, "");
+              changedSecrets += std::string(", ") + name + " removed";
+              continue;
+            }
+            if (!it->is_string()) return SendError(res, 400, "BAD_REQUEST");
+            const std::string value = it->get<std::string>();
+            if (value.empty()) continue;
+            const bool isUrl = std::string(name) == "webhook_url";
+            if (value.size() > 500 || (isUrl && value.rfind("http://", 0) != 0 && value.rfind("https://", 0) != 0)) {
+              return SendError(res, 400, "BAD_REQUEST");
+            }
+            if (!store.SetNotifySecret(name, value)) return SendError(res, 500, "STORE_FAILED");
+            changedSecrets += std::string(", ") + name + " set";
+          }
           if (!store.SetSettings(next)) return SendError(res, 500, "STORE_FAILED");
+          Audit(req, who.username, "settings_changed", "",
+                "check every " + std::to_string(next.pollIntervalSec) + " s, offline after " +
+                    std::to_string(next.missesBeforeOffline) + " misses, session " +
+                    std::to_string(next.sessionMinutes) + " min, history " + std::to_string(next.eventRetention) +
+                    ", notifications " + (next.notifyEnabled ? "on" : "off") + changedSecrets);
         }
-        const Settings now = store.GetSettings();
-        SendJson(res, 200,
-                 {{"poll_interval_sec", EffectivePollSec()},
-                  {"misses_before_offline", now.missesBeforeOffline},
-                  {"session_minutes", now.sessionMinutes},
-                  {"event_retention", now.eventRetention},
-                  {"server", {{"version", NM_VERSION}, {"bind", config.bind}, {"port", app.port()}}}});
+        SendJson(res, 200, SettingsJson());
       });
+
+  // Sends one message now, so the administrator sees whether the channel works.
+  CROW_ROUTE(app, "/api/settings/notify-test")
+      .methods(crow::HTTPMethod::Post)([this](const crow::request& req, crow::response& res) {
+        Operator who;
+        if (!Allow(req, res, Need::Admin, &who)) return;
+        Notice notice;
+        notice.kind = "test";
+        notice.text = "\xE2\x9C\x85 Test message from Access Manager (sent by " + who.username + ")";
+        std::string error;
+        const bool ok = SendNotice(store, config.telegramBase, notice, error);
+        Audit(req, who.username, "notify_test", "", ok ? "sent" : "failed");
+        if (ok && error.empty()) return SendJson(res, 200, {{"ok", true}});
+        if (error == "NO_CHANNEL") error = "No Telegram bot (token and chat id) or webhook is set up";
+        SendJson(res, 200, {{"ok", ok}, {"error", error}});
+      });
+
+  // ---- operator log (administrators only) ----------------------------------
+  CROW_ROUTE(app, "/api/audit")([this](const crow::request& req, crow::response& res) {
+    if (!Allow(req, res, Need::Admin)) return;
+    const char* search = req.url_params.get("search");
+    const size_t skip = QueryNumber(req, "skip", 0);
+    size_t take = QueryNumber(req, "take", 50);
+    if (take < 1) take = 1;
+    if (take > 200) take = 200;
+    size_t total = 0;
+    json list = json::array();
+    for (const auto& entry : store.AuditList(search ? search : "", skip, take, total)) {
+      list.push_back({{"id", entry.id},
+                      {"at", entry.at},
+                      {"operator", entry.op},
+                      {"action", entry.action},
+                      {"target", entry.target},
+                      {"detail", entry.detail},
+                      {"address", entry.address}});
+    }
+    SendJson(res, 200, {{"total", total}, {"entries", list}});
+  });
 
   // ---- nodes --------------------------------------------------------------
   CROW_ROUTE(app, "/api/nodes")
       .methods(crow::HTTPMethod::Get, crow::HTTPMethod::Post)([this](const crow::request& req, crow::response& res) {
-        if (!Allow(req, res)) return;
+        Operator who;
+        if (!Allow(req, res, Need::Auto, &who)) return;
 
         if (req.method == crow::HTTPMethod::Get) {
           const char* search = req.url_params.get("search");
@@ -613,16 +834,21 @@ void App::Impl::RegisterRoutes() {
         if (!username.empty() && !password.empty()) store.SetCredentials(node.id, username, password);
         store.RecordPoll(node.id, true, version);
         store.Get(node.id, node);
+        Audit(req, who.username, "node_added", NodeLabel(node), node.ip + ":" + std::to_string(node.port));
         SendJson(res, 201, NodeJson(node));
       });
 
   CROW_ROUTE(app, "/api/nodes/<int>")
       .methods(crow::HTTPMethod::Delete, crow::HTTPMethod::Put)(
           [this](const crow::request& req, crow::response& res, int id) {
-            if (!Allow(req, res)) return;
+            Operator who;
+        if (!Allow(req, res, Need::Auto, &who)) return;
             if (req.method == crow::HTTPMethod::Delete) {
+              Node gone;
+              store.Get(id, gone);
               if (!store.Remove(id)) return SendError(res, 404, "NOT_FOUND");
               client.Forget(id);
+              Audit(req, who.username, "node_removed", NodeLabel(gone), gone.ip + ":" + std::to_string(gone.port));
               return SendJson(res, 200, {{"ok", true}});
             }
 
@@ -634,8 +860,10 @@ void App::Impl::RegisterRoutes() {
             Node node;
             if (!store.Get(id, node)) return SendError(res, 404, "NOT_FOUND");
             if (name.empty()) name = NodeClient::FetchName(node.ip, node.port);
+            const std::string was = node.name;
             if (!store.Rename(id, name)) return SendError(res, 500, "STORE_FAILED");
             store.Get(id, node);
+            Audit(req, who.username, "node_renamed", NodeLabel(node), "was \"" + was + "\"");
             SendJson(res, 200, NodeJson(node));
           });
 
@@ -644,7 +872,8 @@ void App::Impl::RegisterRoutes() {
   // files of the web UI (maps/maps.json); the server only keeps the pair.
   CROW_ROUTE(app, "/api/nodes/<int>/place")
       .methods(crow::HTTPMethod::Put)([this](const crow::request& req, crow::response& res, int id) {
-        if (!Allow(req, res)) return;
+        Operator who;
+        if (!Allow(req, res, Need::Auto, &who)) return;
         const json body = json::parse(req.body, nullptr, false);
         if (!body.is_object()) return SendError(res, 400, "BAD_REQUEST");
         const std::string map = StringField(body, "map");
@@ -655,12 +884,15 @@ void App::Impl::RegisterRoutes() {
         if (!store.Place(id, map, slot)) return SendError(res, 404, "NOT_FOUND");
         Node node;
         store.Get(id, node);
+        Audit(req, who.username, "node_placed", NodeLabel(node),
+              map.empty() ? std::string("taken off the plan") : "plan " + map + ", position " + std::to_string(slot));
         SendJson(res, 200, NodeJson(node));
       });
 
   CROW_ROUTE(app, "/api/nodes/<int>/credentials")
       .methods(crow::HTTPMethod::Put)([this](const crow::request& req, crow::response& res, int id) {
-        if (!Allow(req, res)) return;
+        Operator who;
+        if (!Allow(req, res, Need::Auto, &who)) return;
         const json body = json::parse(req.body, nullptr, false);
         if (!body.is_object()) return SendError(res, 400, "BAD_REQUEST");
         const std::string username = StringField(body, "username");
@@ -673,6 +905,7 @@ void App::Impl::RegisterRoutes() {
         if (!store.SetCredentials(id, username, password)) return SendError(res, 500, "STORE_FAILED");
         client.Forget(id);
         store.Get(id, node);
+        Audit(req, who.username, "node_login_saved", NodeLabel(node), "user \"" + username + "\"");
         SendJson(res, 200, NodeJson(node));
       });
 
@@ -680,6 +913,8 @@ void App::Impl::RegisterRoutes() {
   CROW_ROUTE(app, "/api/summary")([this](const crow::request& req, crow::response& res) {
     if (!Allow(req, res)) return;
     const Summary summary = store.Summarize();
+    size_t open = 0, acked = 0;
+    for (const auto& alert : AlertsJson()) ++(alert.value("acked", false) ? acked : open);
     json versions = json::array();
     for (const auto& entry : summary.versions) versions.push_back({{"version", entry.first}, {"count", entry.second}});
     SendJson(res, 200,
@@ -688,7 +923,8 @@ void App::Impl::RegisterRoutes() {
               {"offline", summary.offline},
               {"unknown", summary.unknown},
               {"login_failed", summary.loginFailed},
-              {"alerts", AlertsJson().size()},
+              {"alerts", open},
+              {"alerts_acked", acked},
               {"versions", versions}});
   });
 
@@ -697,6 +933,86 @@ void App::Impl::RegisterRoutes() {
   CROW_ROUTE(app, "/api/alerts")([this](const crow::request& req, crow::response& res) {
     if (!Allow(req, res)) return;
     SendJson(res, 200, {{"alerts", AlertsJson()}});
+  });
+
+  // "Someone is on it": {"key": "offline:12", "note": "checking the cable"}.
+  // DELETE with {"key"} takes the mark back.
+  CROW_ROUTE(app, "/api/alerts/ack")
+      .methods(crow::HTTPMethod::Post, crow::HTTPMethod::Delete)([this](const crow::request& req, crow::response& res) {
+        Operator who;
+        if (!Allow(req, res, Need::Auto, &who)) return;
+        const json body = json::parse(req.body, nullptr, false);
+        if (!body.is_object()) return SendError(res, 400, "BAD_REQUEST");
+        const std::string key = StringField(body, "key");
+        const std::string note = StringField(body, "note");
+        if (key.empty() || key.size() > 64 || note.size() > 200) return SendError(res, 400, "BAD_REQUEST");
+        // Only an alert that is true right now can be marked.
+        std::string nodeName;
+        bool found = false;
+        for (const auto& alert : AlertsJson()) {
+          if (alert.value("key", "") != key) continue;
+          found = true;
+          nodeName = alert.value("node_name", "");
+        }
+        if (!found) return SendError(res, 404, "NOT_FOUND");
+        if (req.method == crow::HTTPMethod::Delete) {
+          if (!store.UnackAlert(key)) return SendError(res, 404, "NOT_FOUND");
+          Audit(req, who.username, "alert_ack_removed", nodeName, key);
+          return SendJson(res, 200, {{"ok", true}});
+        }
+        if (!store.AckAlert(key, who.username, note)) return SendError(res, 500, "STORE_FAILED");
+        Audit(req, who.username, "alert_acknowledged", nodeName, note.empty() ? key : key + ": " + note);
+        SendJson(res, 200, {{"ok", true}});
+      });
+
+  // The history as a file, with the filters of the page and no paging.
+  CROW_ROUTE(app, "/api/events.csv")([this](const crow::request& req, crow::response& res) {
+    Operator who;
+    if (!Allow(req, res, Need::Auto, &who)) return;
+    const char* search = req.url_params.get("search");
+    const char* kind = req.url_params.get("kind");
+    size_t total = 0;
+    std::string lines = CsvLine({"Time", "Event", "Node", "Address", "Detail"});
+    size_t count = 0;
+    for (const auto& event : store.Events(search ? search : "", kind ? kind : "", 0, kMaxExportLines, total,
+                                          QueryTime(req, "from"), QueryTime(req, "to"))) {
+      lines += CsvLine({TimeText(event.at), event.kind, event.nodeName, event.nodeIp, event.detail});
+      ++count;
+    }
+    Audit(req, who.username, "export", "manager log", std::to_string(count) + " lines; " + FilterText(req));
+    SendCsv(res, "manager-log-" + TimeText(store.Now(), true) + ".csv", lines);
+  });
+
+  // What the nodes logged, as a file: the filters and order of the page, no paging.
+  CROW_ROUTE(app, "/api/activity.csv")([this](const crow::request& req, crow::response& res) {
+    Operator who;
+    if (!Allow(req, res, Need::Auto, &who)) return;
+    size_t total = 0;
+    std::string lines = CsvLine({"Time", "Result", "Event", "Node", "Door", "Side", "Summary", "Other fields"});
+    size_t count = 0;
+    for (const auto& entry : store.ActivityList(ReadActivityFilter(req), 0, kMaxExportLines, total)) {
+      const json fields = json::parse(entry.fields, nullptr, false);
+      std::string summary, rest;
+      if (fields.is_object()) {
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+          const std::string& name = it.key();
+          const std::string value = it->is_string() ? it->get<std::string>() : it->dump();
+          if (name == "summary") summary = value;
+          if (name == "summary" || name == "door" || name == "side" || name == "result" || name == "reason" ||
+              name == "event" || name == "search_text" || value.empty()) {
+            continue;
+          }
+          if (!rest.empty()) rest += "; ";
+          rest += name + "=" + value;
+        }
+      }
+      lines += CsvLine({entry.at, entry.result.empty() ? entry.level : entry.result,
+                        entry.event.empty() ? entry.type : entry.event, entry.nodeName, entry.door, entry.side,
+                        summary, rest});
+      ++count;
+    }
+    Audit(req, who.username, "export", "node activity", std::to_string(count) + " lines; " + FilterText(req));
+    SendCsv(res, "activity-" + TimeText(store.Now(), true) + ".csv", lines);
   });
 
   CROW_ROUTE(app, "/api/events")([this](const crow::request& req, crow::response& res) {
@@ -727,28 +1043,7 @@ void App::Impl::RegisterRoutes() {
   // Order: sort = time | result | event | node | door | side, dir = asc | desc.
   CROW_ROUTE(app, "/api/activity")([this](const crow::request& req, crow::response& res) {
     if (!Allow(req, res)) return;
-    auto text = [&req](const char* key) {
-      const char* value = req.url_params.get(key);
-      std::string out = value ? value : "";
-      if (out.size() > 200) out.resize(200);
-      return out;
-    };
-    // The date boxes of the page give "2026-12-07T15:16"; the nodes write a space.
-    auto moment = [&text](const char* key) {
-      std::string out = text(key);
-      if (out.size() > 10 && out[10] == 'T') out[10] = ' ';
-      return out;
-    };
-    ActivityFilter filter;
-    filter.search = text("search");
-    filter.type = text("type");
-    filter.result = text("result");
-    filter.event = text("event");
-    filter.nodeId = static_cast<int64_t>(QueryNumber(req, "node", 0));
-    filter.from = moment("from");
-    filter.to = moment("to");
-    filter.sort = text("sort");
-    filter.descending = text("dir") != "asc";
+    const ActivityFilter filter = ReadActivityFilter(req);
     const size_t skip = QueryNumber(req, "skip", 0);
     size_t take = QueryNumber(req, "take", 50);
     if (take < 1) take = 1;
@@ -780,7 +1075,8 @@ void App::Impl::RegisterRoutes() {
 
   // ---- scan ---------------------------------------------------------------
   CROW_ROUTE(app, "/api/scan").methods(crow::HTTPMethod::Post)([this](const crow::request& req, crow::response& res) {
-    if (!Allow(req, res)) return;
+    Operator who;
+    if (!Allow(req, res, Need::Auto, &who)) return;
     const json body = json::parse(req.body, nullptr, false);
     std::vector<std::string> ips;
     std::string error;
@@ -801,6 +1097,8 @@ void App::Impl::RegisterRoutes() {
                       {"name", item.name},
                       {"already_added", store.Exists(item.ip, item.port)}});
     }
+    Audit(req, who.username, "scan", StringField(body, "range").substr(0, 60),
+          std::to_string(ips.size()) + " addresses, " + std::to_string(found.size()) + " nodes found");
     SendJson(res, 200, {{"found", list}, {"scanned", ips.size()}});
   });
 

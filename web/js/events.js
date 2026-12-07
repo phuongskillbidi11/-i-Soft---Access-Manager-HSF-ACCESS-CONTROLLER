@@ -9,6 +9,11 @@
 //                  sorts by it (the server sorts, so it holds across pages).
 //   Manager log    what happened to the nodes as seen from here: added, removed,
 //                  renamed, went offline, back online, version changed.
+//   Operator log   what people did here: sign-ins and every change, with who and
+//                  from where. For administrators only.
+//
+// "Export CSV" downloads every line that matches the filters (not only the
+// page on show) of the first two lists.
 //
 // The first page follows live; other pages stay still while they are read.
 (function () {
@@ -16,7 +21,16 @@
 
   var Nm = window.Nm;
   var STORE = 'nm.events';
-  var RELOAD_MS = { activity: 3000, manager: 10000 };
+  var RELOAD_MS = { activity: 3000, manager: 10000, audit: 10000 };
+  var ACTIONS = {
+    login: 'Signed in', login_failed: 'Sign-in failed', logout: 'Signed out', password_changed: 'Own password changed',
+    node_added: 'Node added', node_removed: 'Node removed', node_renamed: 'Node renamed', node_placed: 'Node placed on plan',
+    node_login_saved: 'Node login saved', group_added: 'Group added', group_changed: 'Group changed',
+    group_removed: 'Group removed', nodes_grouped: 'Nodes moved to group', operator_added: 'Operator added',
+    operator_changed: 'Operator changed', operator_removed: 'Operator removed', settings_changed: 'Settings changed',
+    notify_test: 'Test message sent', scan: 'Discover run', export: 'Exported to CSV',
+    alert_acknowledged: 'Alert acknowledged', alert_ack_removed: 'Acknowledgement taken back'
+  };
   var MANAGER_KINDS = [
     ['node_offline', 'Went offline'], ['node_online', 'Back online'], ['node_added', 'Node added'],
     ['node_removed', 'Node removed'], ['node_renamed', 'Node renamed'], ['version_changed', 'Version changed'],
@@ -32,6 +46,7 @@
   var total = 0;
   var search = '';
   var timer = null;
+  var isAdmin = false;
   var sort = '';          // '' = newest first; else a column of the activity list
   var descending = true;
   var open = {};          // ids of the lines whose fields are shown
@@ -199,7 +214,27 @@
     });
   }
 
+  function renderAudit(entries) {
+    head([['Time', 'clock'], ['Operator', 'user'], ['Action', 'scan-line'], ['Target', 'router'],
+      ['Detail', 'text', 'hide-narrow'], ['From', 'network', 'hide-narrow']]);
+    var body = $('eventRows');
+    body.replaceChildren();
+    entries.forEach(function (entry) {
+      var tr = Nm.el('tr');
+      tr.appendChild(Nm.el('td', 'nm-nowrap', Nm.dateTime(entry.at)));
+      tr.appendChild(Nm.el('td', 'nm-event-name', entry.operator || '—'));
+      var action = Nm.el('td');
+      action.appendChild(tag(entry.action === 'login_failed' ? 'bad' : 'plain', ACTIONS[entry.action] || words(entry.action)));
+      tr.appendChild(action);
+      tr.appendChild(Nm.el('td', '', entry.target || '—'));
+      tr.appendChild(Nm.el('td', 'hide-narrow nm-muted', entry.detail || '—'));
+      tr.appendChild(Nm.el('td', 'hide-narrow nm-nowrap nm-muted', entry.address || '—'));
+      body.appendChild(tr);
+    });
+  }
+
   function filtered() {
+    if (mode === 'audit') return !!search;
     return !!(search || $('kindFilter').value || $('fromBox').value || $('toBox').value ||
       (mode === 'activity' && ($('nodeFilter').value || $('resultFilter').value || $('eventFilter').value)));
   }
@@ -209,7 +244,7 @@
     $('emptyNote').textContent = filtered() ? 'Nothing matches the filter.'
       : (mode === 'activity'
         ? 'No node has sent anything yet. A node is read once it is online and a login is saved for it on its page (an account that may read logs).'
-        : 'Nothing has happened yet.');
+        : (mode === 'audit' ? 'Nobody has changed anything yet.' : 'Nothing has happened yet.'));
     var pages = Math.max(1, Math.ceil(total / pageSize));
     var first = total === 0 ? 0 : page * pageSize + 1;
     var last = Math.min(total, (page + 1) * pageSize);
@@ -230,29 +265,46 @@
   // byHand: someone changed the tab, a filter, the order or the page - the list
   // dims while it loads and the new lines fade in. The live reload passes
   // nothing, so the list does not flicker every few seconds.
+  // The search and filters now on the page, as the query of a request. The
+  // same text serves the list and the export.
+  function filters() {
+    var query = 'search=' + encodeURIComponent(search);
+    if (mode === 'activity') {
+      return query + '&type=' + encodeURIComponent($('kindFilter').value) +
+        '&node=' + encodeURIComponent($('nodeFilter').value || '0') +
+        '&result=' + encodeURIComponent($('resultFilter').value) +
+        '&event=' + encodeURIComponent($('eventFilter').value) +
+        '&from=' + encodeURIComponent($('fromBox').value) + '&to=' + encodeURIComponent($('toBox').value) +
+        (sort ? '&sort=' + sort + '&dir=' + (descending ? 'desc' : 'asc') : '');
+    }
+    if (mode === 'manager') {
+      return query + '&kind=' + encodeURIComponent($('kindFilter').value) +
+        '&from=' + unix($('fromBox').value, false) + '&to=' + unix($('toBox').value, true);
+    }
+    return query;
+  }
+
   async function load(byHand) {
     var asked = mode;
     var card = $('eventRows').closest('.nm-card');
     if (byHand === true) card.classList.add('loading');
-    var query = '?skip=' + page * pageSize + '&take=' + pageSize + '&search=' + encodeURIComponent(search);
+    var query = '?skip=' + page * pageSize + '&take=' + pageSize + '&' + filters();
     try {
       if (asked === 'activity') {
-        var data = await Nm.api('GET', '/api/activity' + query +
-          '&type=' + encodeURIComponent($('kindFilter').value) +
-          '&node=' + encodeURIComponent($('nodeFilter').value || '0') +
-          '&result=' + encodeURIComponent($('resultFilter').value) +
-          '&event=' + encodeURIComponent($('eventFilter').value) +
-          '&from=' + encodeURIComponent($('fromBox').value) + '&to=' + encodeURIComponent($('toBox').value) +
-          (sort ? '&sort=' + sort + '&dir=' + (descending ? 'desc' : 'asc') : ''));
+        var data = await Nm.api('GET', '/api/activity' + query);
         if (mode !== asked) return;
         total = data.total;
         fill('kindFilter', 'All types', data.types.map(function (value) { return [value, words(value)]; }));
         fill('resultFilter', 'All results', data.results.map(function (value) { return [value, words(value)]; }));
         fill('eventFilter', 'All events', data.events.map(function (value) { return [value, words(value)]; }));
         renderActivity(data.entries);
+      } else if (asked === 'audit') {
+        var audit = await Nm.api('GET', '/api/audit' + query);
+        if (mode !== asked) return;
+        total = audit.total;
+        renderAudit(audit.entries);
       } else {
-        var log = await Nm.api('GET', '/api/events' + query + '&kind=' + encodeURIComponent($('kindFilter').value) +
-          '&from=' + unix($('fromBox').value, false) + '&to=' + unix($('toBox').value, true));
+        var log = await Nm.api('GET', '/api/events' + query);
         if (mode !== asked) return;
         total = log.total;
         renderManager(log.events);
@@ -282,7 +334,7 @@
   }
 
   function show(next) {
-    mode = next === 'manager' ? 'manager' : 'activity';
+    mode = next === 'manager' || (next === 'audit' && isAdmin) ? next : 'activity';
     try { localStorage.setItem(STORE, mode); } catch (e) { /* private mode */ }
     Array.prototype.forEach.call(document.querySelectorAll('#eventMode .nm-segment'), function (button) {
       var on = button.getAttribute('data-mode') === mode;
@@ -291,7 +343,10 @@
     });
     $('eventLead').textContent = mode === 'activity'
       ? 'What the nodes report: vehicles, cards, doors — newest first'
-      : 'What happened to the nodes, newest first';
+      : (mode === 'audit' ? 'What people did here: sign-ins and changes, newest first'
+        : 'What happened to the nodes, newest first');
+    document.querySelector('.nm-filters').hidden = mode === 'audit';
+    $('exportButton').hidden = mode === 'audit';
     Array.prototype.forEach.call(document.querySelectorAll('.nm-only-activity'), function (element) {
       element.hidden = mode !== 'activity';
     });
@@ -330,6 +385,10 @@
     goToPage(0);
   });
   $('refreshButton').addEventListener('click', function () { load(true); });
+  // The server answers with a file to download; the page stays where it is.
+  $('exportButton').addEventListener('click', function () {
+    window.location.href = (mode === 'activity' ? '/api/activity.csv?' : '/api/events.csv?') + filters();
+  });
   Array.prototype.forEach.call(document.querySelectorAll('#eventMode .nm-segment'), function (button) {
     button.addEventListener('click', function () { show(button.getAttribute('data-mode')); });
   });
@@ -343,7 +402,8 @@
     }, 250);
   });
 
-  Nm.ready.then(function () {
+  Nm.ready.then(function (me) {
+    isAdmin = me.role === 'admin';
     var saved = null;
     try { saved = localStorage.getItem(STORE); } catch (e) { /* private mode */ }
     show(saved);

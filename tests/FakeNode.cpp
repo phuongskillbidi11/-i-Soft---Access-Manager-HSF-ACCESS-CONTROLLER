@@ -17,6 +17,7 @@ struct FakeNode::Impl {
   crow::SimpleApp app;
   std::future<void> running;
   std::mutex mutex;
+  std::vector<std::string> received;
   std::set<std::string> tokens;
   int nextToken = 1;
   std::vector<json> logs;  // oldest first
@@ -95,6 +96,16 @@ void FakeNode::Start() {
     return authed(req, {{"plugins", json::array({{{"id", "hsf.driver.uhf_r2000"}, {"state", "RUNNING"}}})}});
   });
 
+  auto notify = [this](const crow::request& req) {
+    if (notifyStatus != 200) return crow::response(notifyStatus.load());
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->received.push_back(req.body);
+    return Json(200, {{"ok", true}});
+  };
+  CROW_ROUTE(app, "/<string>/sendMessage").methods(crow::HTTPMethod::Post)(
+      [notify](const crow::request& req, const std::string&) { return notify(req); });
+  CROW_ROUTE(app, "/hook").methods(crow::HTTPMethod::Post)([notify](const crow::request& req) { return notify(req); });
+
   CROW_ROUTE(app, "/api/logs/structured")([this, authed](const crow::request& req) {
     if (logsForbidden) return Json(403, {{"error", "FORBIDDEN"}});
     const char* limitText = req.url_params.get("limit");
@@ -127,6 +138,11 @@ void FakeNode::Stop() {
 }
 
 int FakeNode::Port() const { return impl_->app.port(); }
+
+std::vector<std::string> FakeNode::Received() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->received;
+}
 
 int FakeNode::AddLog(const std::string& type, const std::string& event, const std::string& timestamp) {
   std::lock_guard<std::mutex> lock(impl_->mutex);

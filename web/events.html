@@ -29,9 +29,11 @@
       <div class="nm-segments" id="eventMode" role="group" aria-label="Which events">
         <button class="nm-segment active" type="button" data-mode="activity"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#door-open"></use></svg>Node activity</button>
         <button class="nm-segment" type="button" data-mode="manager"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#scroll-text"></use></svg>Manager log</button>
+        <button class="nm-segment nm-admin-only" type="button" data-mode="audit"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#user"></use></svg>Operator log</button>
       </div>
       <div class="nm-spacer"></div>
       <span class="nm-live" id="liveNote"><i></i>Live</span>
+      <button class="btn-nm small" id="exportButton" type="button" title="Download the lines that match the filters as a CSV file"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#download"></use></svg> Export CSV</button>
       <button class="btn-nm small" id="refreshButton" type="button" title="Refresh" aria-label="Refresh">&#x21bb;</button>
     </div>
 

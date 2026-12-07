@@ -16,6 +16,7 @@
 #include "NodeClient.h"
 #include "NodeStore.h"
 #include "Activity.h"
+#include "Notifier.h"
 #include "Poller.h"
 #include "Secret.h"
 #include "hsf/Logger.h"
@@ -29,7 +30,7 @@ void OnSignal(int) { g_stop = true; }
 
 std::map<std::string, std::string> ReadEnvironment() {
   std::map<std::string, std::string> env;
-  for (const char* name : {"NM_PORT", "NM_BIND", "NM_DATA", "NM_WEB", "NM_ADMIN_PASSWORD", "NM_POLL_SEC"}) {
+  for (const char* name : {"NM_PORT", "NM_BIND", "NM_DATA", "NM_WEB", "NM_ADMIN_PASSWORD", "NM_POLL_SEC", "NM_TELEGRAM_API"}) {
     if (const char* value = std::getenv(name)) env[name] = value;
   }
   return env;
@@ -80,6 +81,7 @@ int main(int argc, char** argv) {
   nm::NodeClient client;
   nm::Poller poller(store, config.pollIntervalSec);
   nm::ActivityCollector collector(store, client, config.pollIntervalSec);
+  nm::Notifier notifier(store, config.telegramBase);
   nm::App app(config, store, client, auth);
 
   std::signal(SIGINT, OnSignal);
@@ -88,11 +90,13 @@ int main(int argc, char** argv) {
   if (!app.Start()) return Fail("cannot listen on " + config.bind + ":" + std::to_string(config.port));
   poller.Start();
   collector.Start();
+  notifier.Start();
   std::cout << "Node Manager " << NM_VERSION << " listening on " << config.bind << ":" << app.Port() << std::endl;
 
   while (!g_stop) std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
   std::cout << "Node Manager stopping" << std::endl;
+  notifier.Stop();
   collector.Stop();
   poller.Stop();
   app.Stop();
