@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>i-Soft - Access Manager</title>
+  <link rel="icon" type="image/png" href="css/favicon-isoft-blue.png">
+  <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/be-vietnam-pro.css">
+  <link rel="stylesheet" href="css/nm.css">
+  <!-- Moving between pages cross-fades (see nm.css); the first frame waits for the sidebar. -->
+  <style>@view-transition { navigation: auto; }</style>
+  <link rel="expect" href="#nmReady" blocking="render">
+</head>
+<body>
+  <div id="nmNav"></div>
+
+  <main class="nm-page">
+    <h1>Operators</h1>
+    <p class="nm-muted">Who may sign in to Access Manager, and what they may do</p>
+
+    <div class="nm-toolbar">
+      <button class="btn-nm primary" id="addButton" type="button">+ Add operator</button>
+      <span class="nm-muted" id="operatorInfo"></span>
+      <div class="nm-spacer"></div>
+      <button class="btn-nm small" id="refreshButton" type="button" title="Refresh" aria-label="Refresh">&#x21bb;</button>
+    </div>
+    <p class="nm-error" id="pageError" role="alert"></p>
+
+    <div class="nm-card nm-card-table">
+      <table class="nm-table">
+        <thead>
+          <tr>
+            <th>Username</th><th>Role</th><th>Status</th>
+            <th class="hide-narrow">Last sign-in</th><th class="hide-narrow">Created</th><th class="actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="operatorRows"></tbody>
+      </table>
+    </div>
+
+    <div class="nm-card mt-4">
+      <h2>Roles</h2>
+      <dl class="nm-kv">
+        <dt>Viewer</dt><dd>Sees every page; changes nothing except the own password</dd>
+        <dt>Operator</dt><dd>Also adds, removes, renames and groups nodes, saves node logins and runs Discover</dd>
+        <dt>Administrator</dt><dd>Also manages operators and settings</dd>
+      </dl>
+    </div>
+  </main>
+
+  <div class="modal fade" id="operatorModal" tabindex="-1" aria-labelledby="operatorTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content nm-card">
+        <div class="modal-header">
+          <h2 class="modal-title" id="operatorTitle">Add an operator</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <form id="operatorForm" autocomplete="off">
+          <div class="modal-body">
+            <div class="mb-3">
+              <label class="form-label" for="opUsername">Username</label>
+              <input class="form-control" id="opUsername" maxlength="32" autocomplete="off" required>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="opRole">Role</label>
+              <select class="form-select nm-input" id="opRole">
+                <option value="viewer">Viewer</option>
+                <option value="operator">Operator</option>
+                <option value="admin">Administrator</option>
+              </select>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" id="opPasswordLabel" for="opPassword">Password</label>
+              <input class="form-control" id="opPassword" type="password" maxlength="128" autocomplete="new-password">
+            </div>
+            <div class="form-check" id="opEnabledRow" hidden>
+              <input class="form-check-input" id="opEnabled" type="checkbox">
+              <label class="form-check-label" for="opEnabled">Enabled (may sign in)</label>
+            </div>
+            <p class="nm-error" id="operatorError" role="alert"></p>
+          </div>
+          <div class="modal-footer">
+            <button class="btn-nm" type="button" data-bs-dismiss="modal">Cancel</button>
+            <button class="btn-nm primary" id="operatorSubmit" type="submit">Add operator</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/bootstrap.bundle.min.js"></script>
+  <script src="js/shell.js"></script>
+  <i id="nmReady" hidden></i>
+  <script src="js/operators.js"></script>
+</body>
+</html>

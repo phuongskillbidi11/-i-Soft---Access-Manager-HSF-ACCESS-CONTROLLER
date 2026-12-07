@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>i-Soft - Access Manager</title>
+  <link rel="icon" type="image/png" href="css/favicon-isoft-blue.png">
+  <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/be-vietnam-pro.css">
+  <link rel="stylesheet" href="css/nm.css">
+  <!-- Moving between pages cross-fades (see nm.css); the first frame waits for the sidebar. -->
+  <style>@view-transition { navigation: auto; }</style>
+  <link rel="expect" href="#nmReady" blocking="render">
+</head>
+<body>
+  <div id="nmNav"></div>
+
+  <main class="nm-page">
+    <h1>Groups</h1>
+    <p class="nm-muted">Sort nodes by site, building or line. Move nodes between groups on the Nodes page</p>
+
+    <div class="nm-toolbar">
+      <button class="btn-nm primary nm-write" id="addButton" type="button">+ Add group</button>
+      <span class="nm-muted" id="groupInfo"></span>
+      <div class="nm-spacer"></div>
+      <button class="btn-nm small" id="refreshButton" type="button" title="Refresh" aria-label="Refresh">&#x21bb;</button>
+    </div>
+
+    <div class="nm-card nm-card-table">
+      <table class="nm-table">
+        <thead>
+          <tr>
+            <th>Name</th><th class="hide-narrow">Note</th><th class="num">Nodes</th>
+            <th class="num">Online</th><th class="num">Offline</th><th class="actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="groupRows"></tbody>
+      </table>
+      <div class="nm-empty" id="emptyNote" hidden>No groups yet. Add one, then move nodes into it on the Nodes page.</div>
+    </div>
+  </main>
+
+  <div class="modal fade" id="groupModal" tabindex="-1" aria-labelledby="groupTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content nm-card">
+        <div class="modal-header">
+          <h2 class="modal-title" id="groupTitle">Add a group</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <form id="groupForm">
+          <div class="modal-body">
+            <div class="mb-3">
+              <label class="form-label" for="groupName">Name</label>
+              <input class="form-control" id="groupName" maxlength="64" required>
+            </div>
+            <div>
+              <label class="form-label" for="groupNote">Note</label>
+              <input class="form-control" id="groupNote" maxlength="200" placeholder="Optional">
+            </div>
+            <p class="nm-error" id="groupError" role="alert"></p>
+          </div>
+          <div class="modal-footer">
+            <button class="btn-nm" type="button" data-bs-dismiss="modal">Cancel</button>
+            <button class="btn-nm primary" id="groupSubmit" type="submit">Add group</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/bootstrap.bundle.min.js"></script>
+  <script src="js/shell.js"></script>
+  <i id="nmReady" hidden></i>
+  <script src="js/groups.js"></script>
+</body>
+</html>

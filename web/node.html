@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>i-Soft - Access Manager</title>
+  <link rel="icon" type="image/png" href="css/favicon-isoft-blue.png">
+  <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/be-vietnam-pro.css">
+  <link rel="stylesheet" href="css/nm.css">
+  <!-- Moving between pages cross-fades (see nm.css); the first frame waits for the sidebar. -->
+  <style>@view-transition { navigation: auto; }</style>
+  <link rel="expect" href="#nmReady" blocking="render">
+</head>
+<body>
+  <div id="nmNav"></div>
+
+  <main class="nm-page">
+    <div class="d-flex align-items-center flex-wrap gap-3 mb-1">
+      <h1 id="nodeName">Node</h1>
+      <span class="nm-badge unknown" id="nodeState">Unknown</span>
+      <button class="btn-nm small nm-write" id="renameButton" type="button" hidden>Rename</button>
+      <div class="nm-spacer"></div>
+      <a class="btn-nm small" href="nodes.html">All nodes</a>
+      <a class="btn-nm small primary" id="openLink" target="_blank" rel="noopener" hidden>Open node</a>
+    </div>
+    <p class="nm-muted" id="nodeMeta"></p>
+    <p class="nm-error" id="pageError" role="alert"></p>
+
+    <div class="nm-grid">
+      <section class="nm-card">
+        <h2>System</h2>
+        <div id="systemBody"><p class="nm-note">Loading…</p></div>
+      </section>
+
+      <section class="nm-card">
+        <h2>Node login</h2>
+        <form id="credentialsForm">
+          <div class="mb-3">
+            <label class="form-label" for="credUser">Username</label>
+            <input class="form-control" id="credUser" maxlength="64" autocomplete="off" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="credPass">Password</label>
+            <input class="form-control" id="credPass" type="password" autocomplete="new-password" required>
+          </div>
+          <button class="btn-nm primary nm-write" id="credSubmit" type="submit">Save login</button>
+          <p class="nm-note mt-3">An account on this node, used only to read the details on this page. A read-only role is enough. Stored encrypted.</p>
+          <p class="nm-error" id="credError" role="alert"></p>
+        </form>
+      </section>
+
+      <section class="nm-card nm-wide">
+        <h2>Lua runtimes</h2>
+        <div id="runtimesBody"><p class="nm-note">Loading…</p></div>
+      </section>
+
+      <section class="nm-card nm-wide">
+        <h2>Plugins</h2>
+        <div id="pluginsBody"><p class="nm-note">Loading…</p></div>
+      </section>
+    </div>
+  </main>
+
+  <script src="js/shell.js"></script>
+  <i id="nmReady" hidden></i>
+  <script src="js/node.js"></script>
+</body>
+</html>

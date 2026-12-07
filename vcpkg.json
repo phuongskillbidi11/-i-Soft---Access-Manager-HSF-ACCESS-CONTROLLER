@@ -1,0 +1,14 @@
+{
+  "name": "isoft-access-manager",
+  "version": "1.0.0",
+  "description": "Web server that lists and monitors HSF access-control gateways (iAC1100) from one page.",
+  "builtin-baseline": "39344dff01c5a5a0134caf2624cdd492f05d30ea",
+  "dependencies": [
+    "curl",
+    "nlohmann-json",
+    "asio",
+    "crow",
+    "sqlite3",
+    "libsodium"
+  ]
+}

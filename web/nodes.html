@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>i-Soft - Access Manager</title>
+  <link rel="icon" type="image/png" href="css/favicon-isoft-blue.png">
+  <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/be-vietnam-pro.css">
+  <link rel="stylesheet" href="css/nm.css">
+  <!-- Moving between pages cross-fades (see nm.css); the first frame waits for the sidebar. -->
+  <style>@view-transition { navigation: auto; }</style>
+  <link rel="expect" href="#nmReady" blocking="render">
+</head>
+<body>
+  <div id="nmNav"></div>
+
+  <main class="nm-page">
+    <div class="d-flex align-items-end flex-wrap gap-3">
+      <div>
+        <h1>Nodes</h1>
+        <p class="nm-muted mb-0">Detect, set up and manage nodes</p>
+      </div>
+      <div class="nm-spacer"></div>
+      <input class="form-control nm-input" id="searchBox" type="search" placeholder="Search" style="max-width:260px" aria-label="Search nodes">
+    </div>
+
+    <div class="nm-toolbar">
+      <button class="btn-nm primary nm-write" id="addButton" type="button">+ Add</button>
+      <button class="btn-nm danger nm-write" id="deleteButton" type="button" disabled>Delete</button>
+      <button class="btn-nm primary nm-write" id="discoverButton" type="button">Discover</button>
+      <button class="btn-nm nm-write" id="moveButton" type="button" disabled>Move to group</button>
+      <div class="nm-spacer"></div>
+      <select class="form-select nm-input nm-page-size" id="groupFilter" aria-label="Show group">
+        <option value="">All groups</option>
+      </select>
+      <button class="btn-nm small" id="refreshButton" type="button" title="Refresh" aria-label="Refresh">&#x21bb;</button>
+    </div>
+
+    <div class="nm-card nm-card-table">
+      <table class="nm-table">
+        <thead>
+          <tr>
+            <th class="check"><input class="form-check-input" id="selectAll" type="checkbox" aria-label="Select all nodes"></th>
+            <th><button class="nm-sort" type="button" data-sort="name">Name</button></th>
+            <th><button class="nm-sort" type="button" data-sort="ip">IP address</button></th>
+            <th class="hide-narrow"><button class="nm-sort" type="button" data-sort="port">Port</button></th>
+            <th class="hide-narrow">Group</th>
+            <th class="hide-narrow">Type</th>
+            <th><button class="nm-sort" type="button" data-sort="version">Fw. version</button></th>
+            <th class="hide-narrow">Login</th>
+            <th><button class="nm-sort" type="button" data-sort="state">State</button></th>
+            <th class="hide-narrow">Last seen</th>
+            <th class="actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="nodeRows"></tbody>
+      </table>
+      <div class="nm-empty" id="emptyNote" hidden></div>
+      <div class="nm-pager">
+        <span class="nm-muted" id="pageInfo"></span>
+        <button class="btn-nm small" id="firstButton" type="button" aria-label="First page">&laquo;</button>
+        <button class="btn-nm small" id="prevButton" type="button" aria-label="Previous page">&lsaquo;</button>
+        <span class="nm-page-number" id="pageNumber">1</span>
+        <button class="btn-nm small" id="nextButton" type="button" aria-label="Next page">&rsaquo;</button>
+        <button class="btn-nm small" id="lastButton" type="button" aria-label="Last page">&raquo;</button>
+        <select class="form-select nm-input nm-page-size" id="pageSize" aria-label="Rows per page">
+          <option>25</option><option>50</option><option>100</option>
+        </select>
+      </div>
+    </div>
+  </main>
+
+  <!-- Discover -->
+  <div class="modal fade" id="discoverModal" tabindex="-1" aria-labelledby="discoverTitle" aria-hidden="true">
+    <div class="modal-dialog modal-xl">
+      <div class="modal-content nm-card">
+        <div class="modal-header">
+          <div>
+            <h2 class="modal-title" id="discoverTitle">Discover nodes</h2>
+            <p class="nm-muted mb-0">Scan a range of addresses, tick the nodes you want, then add them</p>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <form class="row g-3 align-items-end" id="discoverForm">
+            <div class="col-sm-6">
+              <label class="form-label" for="scanRange">IP range</label>
+              <input class="form-control" id="scanRange" placeholder="10.0.0.176/29 or 10.0.0.170-180" required>
+            </div>
+            <div class="col-sm-3">
+              <label class="form-label" for="scanPort">Port</label>
+              <input class="form-control" id="scanPort" type="number" min="1" max="65535" value="8080" required>
+            </div>
+            <div class="col-sm-3">
+              <button class="btn-nm primary w-100" id="scanSubmit" type="submit">Discover</button>
+            </div>
+          </form>
+          <p class="nm-note mt-2">Every address in the range receives one HTTP request. Up to 1024 addresses.</p>
+          <p class="nm-error" id="scanError" role="alert"></p>
+          <table class="nm-table" id="scanTable" hidden>
+            <thead>
+              <tr>
+                <th class="check"><input class="form-check-input" id="scanSelectAll" type="checkbox" aria-label="Select all found nodes"></th>
+                <th>Name</th><th>IP address</th><th>Port</th><th>Type</th><th>Fw. version</th><th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="scanRows"></tbody>
+          </table>
+          <p class="nm-muted mt-3 mb-0" id="scanInfo"></p>
+        </div>
+        <div class="modal-footer">
+          <button class="btn-nm" type="button" data-bs-dismiss="modal">Close</button>
+          <button class="btn-nm primary" id="scanAddSelected" type="button" disabled>Add selected</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Move to group -->
+  <div class="modal fade" id="moveModal" tabindex="-1" aria-labelledby="moveTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content nm-card">
+        <div class="modal-header">
+          <h2 class="modal-title" id="moveTitle">Move to group</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <form id="moveForm">
+          <div class="modal-body">
+            <p class="nm-muted" id="moveInfo"></p>
+            <label class="form-label" for="moveGroup">Group</label>
+            <select class="form-select nm-input" id="moveGroup"></select>
+            <p class="nm-note mt-3">Groups are made on the <a href="groups.html">Groups</a> page.</p>
+            <p class="nm-error" id="moveError" role="alert"></p>
+          </div>
+          <div class="modal-footer">
+            <button class="btn-nm" type="button" data-bs-dismiss="modal">Cancel</button>
+            <button class="btn-nm primary" id="moveSubmit" type="submit">Move</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add -->
+  <div class="modal fade" id="addModal" tabindex="-1" aria-labelledby="addTitle" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content nm-card">
+        <div class="modal-header">
+          <h2 class="modal-title" id="addTitle">Add a node</h2>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <form id="addForm">
+          <div class="modal-body">
+            <div class="row g-3">
+              <div class="col-8">
+                <label class="form-label" for="addIp">IP address</label>
+                <input class="form-control" id="addIp" required>
+              </div>
+              <div class="col-4">
+                <label class="form-label" for="addPort">Port</label>
+                <input class="form-control" id="addPort" type="number" min="1" max="65535" value="8080" required>
+              </div>
+              <div class="col-12">
+                <label class="form-label" for="addName">Name</label>
+                <input class="form-control" id="addName" maxlength="64" placeholder="Empty = the name the node reports">
+              </div>
+              <div class="col-6">
+                <label class="form-label" for="addUser">Node username</label>
+                <input class="form-control" id="addUser" maxlength="64" placeholder="Optional" autocomplete="off">
+              </div>
+              <div class="col-6">
+                <label class="form-label" for="addPass">Node password</label>
+                <input class="form-control" id="addPass" type="password" placeholder="Optional" autocomplete="new-password">
+              </div>
+            </div>
+            <p class="nm-note mt-3">The login is only needed to see a node's details. It is stored encrypted.</p>
+            <p class="nm-error" id="addError" role="alert"></p>
+          </div>
+          <div class="modal-footer">
+            <button class="btn-nm" type="button" data-bs-dismiss="modal">Cancel</button>
+            <button class="btn-nm primary" id="addSubmit" type="submit">Add node</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/bootstrap.bundle.min.js"></script>
+  <script src="js/shell.js"></script>
+  <i id="nmReady" hidden></i>
+  <script src="js/nodes.js"></script>
+</body>
+</html>

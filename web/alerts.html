@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>i-Soft - Access Manager</title>
+  <link rel="icon" type="image/png" href="css/favicon-isoft-blue.png">
+  <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/be-vietnam-pro.css">
+  <link rel="stylesheet" href="css/nm.css">
+  <!-- Moving between pages cross-fades (see nm.css); the first frame waits for the sidebar. -->
+  <style>@view-transition { navigation: auto; }</style>
+  <link rel="expect" href="#nmReady" blocking="render">
+</head>
+<body>
+  <div id="nmNav"></div>
+
+  <main class="nm-page">
+    <h1>Alerts</h1>
+    <p class="nm-muted">What needs attention right now. An alert clears itself when the problem is gone</p>
+
+    <div class="nm-toolbar">
+      <span class="nm-muted" id="alertInfo"></span>
+      <div class="nm-spacer"></div>
+      <button class="btn-nm small" id="refreshButton" type="button" title="Refresh" aria-label="Refresh">&#x21bb;</button>
+    </div>
+
+    <div class="nm-card nm-card-table">
+      <table class="nm-table">
+        <thead>
+          <tr>
+            <th>Severity</th><th>Alert</th><th>Node</th><th>Address</th>
+            <th class="hide-narrow">Detail</th><th class="hide-narrow">Last seen</th><th class="actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="alertRows"></tbody>
+      </table>
+      <div class="nm-empty" id="emptyNote" hidden>No open alerts. Every node is answering.</div>
+    </div>
+  </main>
+
+  <script src="js/shell.js"></script>
+  <i id="nmReady" hidden></i>
+  <script src="js/alerts.js"></script>
+</body>
+</html>

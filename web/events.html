@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>i-Soft - Access Manager</title>
+  <link rel="icon" type="image/png" href="css/favicon-isoft-blue.png">
+  <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/be-vietnam-pro.css">
+  <link rel="stylesheet" href="css/nm.css">
+  <!-- Moving between pages cross-fades (see nm.css); the first frame waits for the sidebar. -->
+  <style>@view-transition { navigation: auto; }</style>
+  <link rel="expect" href="#nmReady" blocking="render">
+</head>
+<body>
+  <div id="nmNav"></div>
+
+  <main class="nm-page">
+    <div class="d-flex align-items-end flex-wrap gap-3">
+      <div>
+        <h1>Events</h1>
+        <p class="nm-muted mb-0" id="eventLead">What the nodes report, newest first</p>
+      </div>
+      <div class="nm-spacer"></div>
+      <input class="form-control nm-input" id="searchBox" type="search" placeholder="Search" style="max-width:260px" aria-label="Search events">
+    </div>
+
+    <div class="nm-toolbar">
+      <div class="nm-segments" id="eventMode" role="group" aria-label="Which events">
+        <button class="nm-segment active" type="button" data-mode="activity"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#door-open"></use></svg>Node activity</button>
+        <button class="nm-segment" type="button" data-mode="manager"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#scroll-text"></use></svg>Manager log</button>
+      </div>
+      <div class="nm-spacer"></div>
+      <span class="nm-live" id="liveNote"><i></i>Live</span>
+      <button class="btn-nm small" id="refreshButton" type="button" title="Refresh" aria-label="Refresh">&#x21bb;</button>
+    </div>
+
+    <div class="nm-filters" role="group" aria-label="Filters">
+      <label class="nm-filter nm-only-activity"><span>Node</span>
+        <select class="form-select nm-input" id="nodeFilter"><option value="">All nodes</option></select></label>
+      <label class="nm-filter nm-only-activity"><span>Result</span>
+        <select class="form-select nm-input" id="resultFilter"><option value="">All results</option></select></label>
+      <label class="nm-filter nm-only-activity"><span>Event</span>
+        <select class="form-select nm-input" id="eventFilter"><option value="">All events</option></select></label>
+      <label class="nm-filter"><span>Type</span>
+        <select class="form-select nm-input" id="kindFilter"><option value="">All types</option></select></label>
+      <label class="nm-filter"><span>From</span>
+        <input class="form-control nm-input" id="fromBox" type="datetime-local"></label>
+      <label class="nm-filter"><span>To</span>
+        <input class="form-control nm-input" id="toBox" type="datetime-local"></label>
+      <button class="btn-nm small" id="clearButton" type="button" disabled>Clear filters</button>
+    </div>
+
+    <div class="nm-card nm-card-table">
+      <table class="nm-table">
+        <thead id="eventHead"></thead>
+        <tbody id="eventRows"></tbody>
+      </table>
+      <div class="nm-empty" id="emptyNote" hidden></div>
+      <div class="nm-pager">
+        <span class="nm-muted" id="pageInfo"></span>
+        <button class="btn-nm small" id="firstButton" type="button" aria-label="First page">&laquo;</button>
+        <button class="btn-nm small" id="prevButton" type="button" aria-label="Previous page">&lsaquo;</button>
+        <span class="nm-page-number" id="pageNumber">1</span>
+        <button class="btn-nm small" id="nextButton" type="button" aria-label="Next page">&rsaquo;</button>
+        <button class="btn-nm small" id="lastButton" type="button" aria-label="Last page">&raquo;</button>
+        <select class="form-select nm-input nm-page-size" id="pageSize" aria-label="Rows per page">
+          <option>25</option><option>50</option><option>100</option>
+        </select>
+      </div>
+    </div>
+  </main>
+
+  <script src="js/shell.js"></script>
+  <i id="nmReady" hidden></i>
+  <script src="js/events.js"></script>
+</body>
+</html>

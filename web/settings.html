@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>i-Soft - Access Manager</title>
+  <link rel="icon" type="image/png" href="css/favicon-isoft-blue.png">
+  <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/be-vietnam-pro.css">
+  <link rel="stylesheet" href="css/nm.css">
+  <!-- Moving between pages cross-fades (see nm.css); the first frame waits for the sidebar. -->
+  <style>@view-transition { navigation: auto; }</style>
+  <link rel="expect" href="#nmReady" blocking="render">
+</head>
+<body>
+  <div id="nmNav"></div>
+
+  <main class="nm-page">
+    <h1>Settings</h1>
+    <p class="nm-muted">How Access Manager watches the nodes, and your own account</p>
+
+    <div class="nm-grid mt-4">
+      <section class="nm-card nm-admin-only">
+        <h2>Server</h2>
+        <form id="settingsForm">
+          <div class="mb-3">
+            <label class="form-label" for="pollInterval">Check every node each (seconds)</label>
+            <input class="form-control" id="pollInterval" type="number" min="2" max="3600" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="missesBeforeOffline">Missed checks before a node is Offline</label>
+            <input class="form-control" id="missesBeforeOffline" type="number" min="1" max="10" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="sessionMinutes">A sign-in lasts (minutes)</label>
+            <input class="form-control" id="sessionMinutes" type="number" min="5" max="1440" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="eventRetention">Events kept (lines)</label>
+            <input class="form-control" id="eventRetention" type="number" min="100" max="100000" required>
+          </div>
+          <button class="btn-nm primary" id="settingsSubmit" type="submit">Save settings</button>
+          <span class="nm-tag ok ms-2" id="settingsSaved" hidden>Saved</span>
+          <p class="nm-note mt-3">Applied at once, no restart. A shorter sign-in applies to the next sign-in; a smaller number of events deletes the oldest lines now.</p>
+          <p class="nm-error" id="settingsError" role="alert"></p>
+        </form>
+      </section>
+
+      <section class="nm-card">
+        <h2>My password</h2>
+        <form id="passwordForm">
+          <div class="mb-3">
+            <label class="form-label" for="currentPassword">Current password</label>
+            <input class="form-control" id="currentPassword" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="newPassword">New password</label>
+            <input class="form-control" id="newPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="repeatPassword">New password again</label>
+            <input class="form-control" id="repeatPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" required>
+          </div>
+          <button class="btn-nm primary" id="passwordSubmit" type="submit">Change password</button>
+          <span class="nm-tag ok ms-2" id="passwordSaved" hidden>Changed</span>
+          <p class="nm-note mt-3">At least 8 characters. Your other sign-ins, on other browsers, are signed out.</p>
+          <p class="nm-error" id="passwordError" role="alert"></p>
+        </form>
+      </section>
+
+      <section class="nm-card">
+        <h2>About</h2>
+        <dl class="nm-kv">
+          <dt>Product</dt><dd>i-Soft - Access Manager</dd>
+          <dt>Version</dt><dd id="aboutVersion">—</dd>
+          <dt>Signed in as</dt><dd id="aboutUser">—</dd>
+        </dl>
+        <dl class="nm-kv mt-2" id="aboutAddressRow" hidden>
+          <dt>Listening on</dt><dd id="aboutAddress"></dd>
+        </dl>
+      </section>
+    </div>
+  </main>
+
+  <script src="js/bootstrap.bundle.min.js"></script>
+  <script src="js/shell.js"></script>
+  <i id="nmReady" hidden></i>
+  <script src="js/settings.js"></script>
+</body>
+</html>

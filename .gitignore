@@ -1,0 +1,26 @@
+# Build output
+build/
+build-*/
+out/
+vcpkg_installed/
+CMakeUserPresets.json
+compile_commands.json
+
+# Runtime data: database, key file, logs
+node-manager-data/
+*.db
+*.db-wal
+*.db-shm
+secret.key
+*.log
+
+# A site's own plans (pictures of the plant): never in version control
+web/maps/local/
+
+# Editors and OS
+.vs/
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store

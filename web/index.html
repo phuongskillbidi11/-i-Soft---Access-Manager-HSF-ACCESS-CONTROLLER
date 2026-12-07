@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>i-Soft - Access Manager</title>
+  <link rel="icon" type="image/png" href="css/favicon-isoft-blue.png">
+  <link rel="stylesheet" href="css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/be-vietnam-pro.css">
+  <link rel="stylesheet" href="css/nm.css">
+  <!-- Moving between pages cross-fades (see nm.css); the first frame waits for the sidebar. -->
+  <style>@view-transition { navigation: auto; }</style>
+  <link rel="expect" href="#nmReady" blocking="render">
+</head>
+<body>
+  <div id="nmNav"></div>
+
+  <main class="nm-page nm-dash">
+    <div class="nm-dash-head">
+      <div>
+        <h1>Dashboard</h1>
+        <p class="nm-muted mb-0">The state of every node, at a glance</p>
+      </div>
+      <span class="nm-spacer"></span>
+      <span class="nm-dash-updated" id="updatedAt"></span>
+      <div class="nm-segments" id="dashView" role="group" aria-label="Show">
+        <button class="nm-segment active" type="button" data-view="plan"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#door-open"></use></svg>Plan</button>
+        <button class="nm-segment" type="button" data-view="charts"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#chart-column"></use></svg>Charts</button>
+      </div>
+    </div>
+
+    <div class="nm-kpis">
+      <a class="nm-kpi" id="tileTotal" href="nodes.html">
+        <span class="nm-kpi-icon"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#server"></use></svg></span>
+        <span class="nm-kpi-body">
+          <span class="nm-kpi-label">Nodes</span>
+          <span class="nm-kpi-value" id="statTotal">–</span>
+          <span class="nm-kpi-note" id="statTotalNote"></span>
+        </span>
+      </a>
+      <a class="nm-kpi" id="tileOnline" href="nodes.html">
+        <span class="nm-kpi-icon"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#circle-check"></use></svg></span>
+        <span class="nm-kpi-body">
+          <span class="nm-kpi-label">Online</span>
+          <span class="nm-kpi-value" id="statOnline">–</span>
+          <span class="nm-kpi-note" id="statOnlineNote"></span>
+          <span class="nm-meter" id="onlineMeter" role="img" aria-label="Share of nodes online"><span id="onlineMeterFill"></span></span>
+        </span>
+      </a>
+      <a class="nm-kpi" id="tileOffline" href="alerts.html">
+        <span class="nm-kpi-icon"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#circle-x"></use></svg></span>
+        <span class="nm-kpi-body">
+          <span class="nm-kpi-label">Offline</span>
+          <span class="nm-kpi-value" id="statOffline">–</span>
+          <span class="nm-kpi-note" id="statOfflineNote"></span>
+        </span>
+      </a>
+      <a class="nm-kpi" id="tileAlerts" href="alerts.html">
+        <span class="nm-kpi-icon"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#circle-alert"></use></svg></span>
+        <span class="nm-kpi-body">
+          <span class="nm-kpi-label">Open alerts</span>
+          <span class="nm-kpi-value" id="statAlerts">–</span>
+          <span class="nm-kpi-note" id="statAlertsNote"></span>
+        </span>
+      </a>
+    </div>
+
+    <div class="nm-dash-main no-plan" id="dashMain">
+      <div class="nm-dash-side">
+        <section class="nm-panel nm-tray" id="mapTrayBox" hidden>
+        <header class="nm-panel-head">
+          <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#router"></use></svg>
+          <h2>Not placed</h2>
+          <span class="nm-spacer"></span>
+          <span class="nm-count" id="mapTrayCount">0</span>
+        </header>
+          <div id="mapTray"></div>
+          <p class="nm-panel-empty" id="mapTrayEmpty" hidden></p>
+          <p class="nm-panel-help" id="mapHelp" hidden>Drag a node onto a numbered position on the plan. Drag it back here to take it off.</p>
+        </section>
+
+        <section class="nm-panel">
+        <header class="nm-panel-head">
+          <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#circle-alert"></use></svg>
+          <h2>Needs attention</h2>
+          <span class="nm-spacer"></span>
+          <a class="nm-panel-link" href="alerts.html">All alerts</a>
+        </header>
+          <ul class="nm-feed" id="alertRows"><li class="nm-panel-empty">Loading…</li></ul>
+        </section>
+
+        <section class="nm-panel">
+        <header class="nm-panel-head">
+          <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#scroll-text"></use></svg>
+          <h2>Latest events</h2>
+          <span class="nm-spacer"></span>
+          <a class="nm-panel-link" href="events.html">All events</a>
+        </header>
+          <ul class="nm-feed" id="eventRows"><li class="nm-panel-empty">Loading…</li></ul>
+        </section>
+
+        <section class="nm-panel">
+        <header class="nm-panel-head">
+          <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#cpu"></use></svg>
+          <h2>Firmware versions</h2>
+          <span class="nm-spacer"></span>
+        </header>
+          <div class="nm-meter-list" id="versionRows"><p class="nm-panel-empty">Loading…</p></div>
+        </section>
+      </div>
+
+      <section class="nm-panel nm-dash-plan" id="mapCard" hidden>
+        <header class="nm-panel-head">
+          <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#door-open"></use></svg>
+          <h2>Site plan</h2>
+          <span class="nm-spacer"></span>
+          <div class="nm-segments" id="mapTabs" role="tablist" aria-label="Plant"></div>
+        </header>
+        <p class="nm-error" id="mapError" role="alert"></p>
+        <div class="nm-map-view" id="mapView">
+          <div class="nm-map-plan" id="mapPlan">
+            <div class="nm-map-sheet" id="mapSheet">
+              <img id="mapImage" alt="">
+            </div>
+          </div>
+          <div class="nm-zoom" role="group" aria-label="Zoom">
+            <button type="button" id="zoomIn" title="Zoom in" aria-label="Zoom in"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#plus"></use></svg></button>
+            <button type="button" id="zoomOut" title="Zoom out" aria-label="Zoom out"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#minus"></use></svg></button>
+            <button type="button" id="zoomFit" title="Show the whole plan" aria-label="Show the whole plan"><svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#maximize"></use></svg></button>
+            <span class="nm-zoom-level" id="zoomLevel">100%</span>
+          </div>
+        </div>
+        <div class="nm-map-legend">
+          <span><i class="nm-ring online"></i>Online</span>
+          <span><i class="nm-ring offline"></i>Offline</span>
+          <span><i class="nm-ring unknown"></i>Not checked yet</span>
+          <span class="nm-spacer"></span>
+          <span>Scroll to zoom, drag to move · click a node to open it</span>
+        </div>
+      </section>
+
+      <section class="nm-dash-charts" id="chartCard">
+        <div class="nm-panel">
+          <header class="nm-panel-head">
+            <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#server"></use></svg>
+            <h2>Node status</h2>
+          </header>
+          <div id="chartStatus"><p class="nm-panel-empty">Loading…</p></div>
+        </div>
+        <div class="nm-panel">
+          <header class="nm-panel-head">
+            <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#folder"></use></svg>
+            <h2>Nodes by group</h2>
+            <span class="nm-spacer"></span>
+            <a class="nm-panel-link" href="groups.html">Groups</a>
+          </header>
+          <div id="chartGroups"><p class="nm-panel-empty">Loading…</p></div>
+        </div>
+        <div class="nm-panel">
+          <header class="nm-panel-head">
+            <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#chart-column"></use></svg>
+            <h2>Went offline, per day, last 14 days</h2>
+            <span class="nm-spacer"></span>
+            <span class="nm-chart-total" id="chartDaysTotal"></span>
+          </header>
+          <div id="chartDays"><p class="nm-panel-empty">Loading…</p></div>
+        </div>
+        <div class="nm-panel">
+          <header class="nm-panel-head">
+            <svg class="nm-icon" aria-hidden="true" focusable="false"><use href="css/icons.svg#circle-x"></use></svg>
+            <h2>Most often offline, last 14 days</h2>
+            <span class="nm-spacer"></span>
+            <a class="nm-panel-link" href="events.html">All events</a>
+          </header>
+          <div id="chartNodes"><p class="nm-panel-empty">Loading…</p></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="js/shell.js"></script>
+  <i id="nmReady" hidden></i>
+  <script src="js/dashboard.js"></script>
+  <script src="js/map.js"></script>
+  <script src="js/charts.js"></script>
+</body>
+</html>
